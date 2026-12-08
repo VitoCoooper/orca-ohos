@@ -1,0 +1,21 @@
+{
+  "name": "orca-ohos",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare": "npm run protocol:build && npm run mobile:build",
+    "mobile:build": "node scripts/build-mobile.mjs",
+    "protocol:build": "esbuild protocol/wire.js --bundle --platform=browser --target=es2020 --format=esm --inject:./protocol/harmony.js --external:@ohos.util --outfile=entry/src/main/ets/orca/wire.js",
+    "test": "esbuild protocol/wire.test.js --bundle --platform=node --format=cjs --outfile=node_modules/.cache/orca-wire.test.cjs && node node_modules/.cache/orca-wire.test.cjs && node --test scripts/mobile-runtime.test.mjs"
+  },
+  "dependencies": {
+    "@noble/hashes": "1.8.0",
+    "@xterm/headless": "6.1.0-beta.334",
+    "tweetnacl": "1.0.3"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}

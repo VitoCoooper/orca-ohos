@@ -1,0 +1,7 @@
+{
+  "string": [
+    { "name": "app_name", "value": "Orca Companion" },
+    { "name": "microphone_reason", "value": "用于在 Orca 聊天中进行语音输入" },
+    { "name": "camera_reason", "value": "用于扫描桌面 Orca 的配对二维码" }
+  ]
+}
