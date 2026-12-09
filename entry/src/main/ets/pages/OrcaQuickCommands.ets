@@ -1,3 +1,5 @@
+import { orcaButton } from '../theme/OrcaButtonStyle'
+import { showOrcaAlertDialog } from '../theme/OrcaAlertDialog'
 import { DesktopItem, QuickCommand, QuickCommandRun, QuickCommands } from '../orca/mobile'
 import { ORCA_DARK_THEME, OrcaTheme } from '../theme/OrcaTheme'
 
@@ -83,7 +85,7 @@ export struct OrcaQuickCommands {
   }
 
   private confirmDelete(command: QuickCommand): void {
-    this.getUIContext().showAlertDialog({ title: '删除快速命令？', message: command.label,
+    showOrcaAlertDialog(this.getUIContext(), { title: '删除快速命令？', message: command.label,
       primaryButton: { value: '取消', action: () => {} }, secondaryButton: { value: '删除', action: () => this.save(command, true) } })
   }
 
@@ -116,7 +118,7 @@ export struct OrcaQuickCommands {
         .selected(this.agents.findIndex((agent: DesktopItem) => agent.id === command.agent)).value(command.agent || '选择 Agent')
         .enabled(!this.busy).onSelect((index: number) => this.update('agent', this.agents[index].id))
     } else if (command.kind === 'agent-prompt' && !this.busy) {
-      Button('重新读取可用 Agent').onClick(() => this.agentChoices())
+      Button('重新读取可用 Agent').attributeModifier(orcaButton()).onClick(() => this.agentChoices())
     }
     TextArea({ text: command.body, placeholder: command.kind === 'agent-prompt' ? '提示词' : '命令内容' })
       .fontColor(this.theme.textPrimary).height(145).maxLength(command.kind === 'terminal-command' ? 4000 : 20000)
@@ -132,7 +134,7 @@ export struct OrcaQuickCommands {
       Select([{ value: '全局' }, { value: '当前仓库' }]).selected(command.repoOnly ? 1 : 0)
         .enabled(!this.busy).onSelect((index: number) => this.update('scope', index === 1 ? 'repo' : 'global'))
     }
-    Button('保存').enabled(this.ready && !this.busy && !!command.label.trim() && !!command.body.trim() &&
+    Button('保存').attributeModifier(orcaButton('primary')).enabled(this.ready && !this.busy && !!command.label.trim() && !!command.body.trim() &&
       (command.kind !== 'agent-prompt' || !!command.agent)).onClick(() => this.save(command))
   }
 
@@ -155,10 +157,10 @@ export struct OrcaQuickCommands {
   build() {
     Column() {
       Row({ space: 8 }) {
-        Button('返回').enabled(!this.busy).onClick(() => this.back())
+        Button('返回').attributeModifier(orcaButton()).enabled(!this.busy).onClick(() => this.back())
         Text(this.draft ? this.draft.id ? '编辑快速命令' : '新建快速命令' : '快速命令')
           .fontColor(this.theme.textPrimary).fontSize(18).layoutWeight(1)
-        if (!this.draft) Button('新建').enabled(this.ready && !this.busy).onClick(() => this.edit())
+        if (!this.draft) Button('新建').attributeModifier(orcaButton()).enabled(this.ready && !this.busy).onClick(() => this.edit())
       }.width('100%').padding(14)
       Scroll() {
         Column({ space: 10 }) {
@@ -174,7 +176,7 @@ export struct OrcaQuickCommands {
           }
           if (this.busy) LoadingProgress().width(26).height(26)
           if (this.error) Text(this.error).fontColor(this.theme.statusRed).width('100%')
-          if (!this.ready && !this.busy) Button('重试读取').onClick(() => this.load())
+          if (!this.ready && !this.busy) Button('重试读取').attributeModifier(orcaButton()).onClick(() => this.load())
         }.alignItems(HorizontalAlign.Start).padding(14).width('100%')
       }.width('100%').layoutWeight(1).align(Alignment.TopStart)
     }.width('100%').layoutWeight(1)

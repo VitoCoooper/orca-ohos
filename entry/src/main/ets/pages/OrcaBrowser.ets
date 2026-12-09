@@ -1,3 +1,4 @@
+import { showOrcaAlertDialog } from '../theme/OrcaAlertDialog'
 import { image } from '@kit.ImageKit'
 import { BrowserCertificate, BrowserDialog, BrowserFeatures, BrowserPrompt, BrowserSession, BrowserZoom, DesktopConnection,
   SessionTab, WorkspaceRow } from '../orca/mobile'
@@ -145,7 +146,7 @@ export struct OrcaBrowser {
     const generation = this.generation
     const browser = this.browser
     if (!browser || !this.features?.certificateTrust || !failure.canProceed || failure.browserPageId !== this.tab?.browserPageId) return
-    this.getUIContext().showAlertDialog({ message: `证书未通过验证。继续打开 ${failure.origin}？`,
+    showOrcaAlertDialog(this.getUIContext(), { message: `证书未通过验证。继续打开 ${failure.origin}？`,
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '继续打开', action: () => {
         if (this.generation !== generation || this.tab?.certificate?.challengeId !== failure.challengeId || this.busy) return

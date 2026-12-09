@@ -2,12 +2,15 @@ import { pasteboard } from '@kit.BasicServicesKit'
 import { HomeAgentList, HomeAgentOptions, HomeAgentRow, HomeAgentSection, HomeAgentView, HomeHostOverview,
   PairedHost, loadAgentListView, saveAgentListView } from '../orca/mobile'
 import { ORCA_DARK_THEME, OrcaTheme, orcaIconTint } from '../theme/OrcaTheme'
+import { showOrcaActionSheet } from '../theme/OrcaActionSheet'
 import { OrcaButtonStyle } from '../theme/OrcaButtonStyle'
 
 interface AgentGrouping { value: string; label: string }
 
 @Component
 export struct OrcaHomeAgents {
+  @StorageProp('orcaTitleRightInset') private titleRightInset: number = 0
+  @StorageProp('orcaTitleBarHeight') private titleBarHeight: number = 0
   @Prop theme: OrcaTheme = ORCA_DARK_THEME
   @Prop @Watch('update') hosts: PairedHost[] = []
   @Prop @Watch('update') feed: HomeHostOverview[] = []
@@ -104,7 +107,7 @@ export struct OrcaHomeAgents {
       action: () => { this.change([row], row.unread ? 'read' : 'unread') } })
     actions.push({ title: '复制标题', action: () => { this.copyTitle(row.title) } })
     if (row.clearable) actions.push({ title: '清理已完成', action: () => { this.change([row], 'clear') } })
-    this.getUIContext().showActionSheet({ title: row.title, message: row.offline ? '这台电脑已离线。' : '', sheets: actions })
+    showOrcaActionSheet(this.getUIContext(), { title: row.title, message: row.offline ? '这台电脑已离线。' : '', sheets: actions }, this.theme)
   }
 
   private more(): void {
@@ -114,7 +117,7 @@ export struct OrcaHomeAgents {
       this.change(rows.filter((row) => row.unread === true), 'read')
     } })
     if (rows.some((row) => row.clearable)) actions.push({ title: '清理已完成', action: () => { this.change(rows, 'clear') } })
-    if (actions.length) this.getUIContext().showActionSheet({ title: '智能体', message: '', sheets: actions })
+    if (actions.length) showOrcaActionSheet(this.getUIContext(), { title: '智能体', message: '', sheets: actions }, this.theme)
   }
 
   private heading(section: HomeAgentSection): string {
@@ -285,7 +288,7 @@ export struct OrcaHomeAgents {
           Image($r('app.media.ic_more')).width(21).height(21).colorFilter(orcaIconTint(this.theme.textSecondary))
         }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText('更多')
           .onClick(() => this.more())
-      }.width('100%').height(44).padding({ left: 20, right: 8 })
+      }.width('100%').height(Math.max(44, this.titleBarHeight)).padding({ left: 20, right: 8 + this.titleRightInset })
       Refresh({ refreshing: $$this.refreshing }) {
         Scroll() {
           Column({ space: 16 }) {

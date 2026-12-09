@@ -1,5 +1,7 @@
+import { showOrcaAlertDialog } from '../theme/OrcaAlertDialog'
 import { BotChatRow, BotChatsSession, BotChatsView, BotDestination, DesktopItem } from '../orca/mobile'
 import { ORCA_DARK_THEME, OrcaTheme } from '../theme/OrcaTheme'
+import { showOrcaActionSheet } from '../theme/OrcaActionSheet'
 
 @Component
 export struct OrcaBotChats {
@@ -70,9 +72,9 @@ export struct OrcaBotChats {
   private chatMenu(chat: BotChatRow): void {
     if (!this.online || this.busy || !chat.canDelete) return
     const serial = this.serial
-    this.getUIContext().showActionSheet({ title: chat.title, message: '', sheets: [
+    showOrcaActionSheet(this.getUIContext(), { title: chat.title, message: '', sheets: [
       { title: '打开', action: () => this.open(chat.id) },
-      { title: '删除对话', action: () => this.getUIContext().showAlertDialog({
+      { title: '删除对话', action: () => showOrcaAlertDialog(this.getUIContext(), {
         title: '删除此对话？', message: '这将从所属电脑永久删除此对话，无法撤销。',
         primaryButton: { value: '取消', action: () => {} },
         secondaryButton: { value: '删除', fontColor: this.theme.statusRed, action: () => {
@@ -86,7 +88,7 @@ export struct OrcaBotChats {
           })
         } }
       }) }
-    ] })
+    ] }, this.theme)
   }
 
   @Builder

@@ -1,3 +1,5 @@
+import { orcaButton } from '../theme/OrcaButtonStyle'
+import { showOrcaAlertDialog } from '../theme/OrcaAlertDialog'
 import { DesktopItem, PullRequestCheck, PullRequestComment, PullRequestDiffLine, PullRequestEdit, PullRequestFile,
   PullRequestInfo, PullRequestSession, PullRequestSnapshot } from '../orca/mobile'
 import { OrcaMarkdown } from './OrcaMarkdown'
@@ -61,7 +63,7 @@ export struct OrcaPullRequest {
     if (this.busy) return
     if (this.editor) {
       if (this.draft === (this.editor.text ?? '') && !this.endLine) this.editor = undefined
-      else this.getUIContext().showAlertDialog({ message: '舍弃这次编辑？',
+      else showOrcaAlertDialog(this.getUIContext(), { message: '舍弃这次编辑？',
         primaryButton: { value: '继续编辑', action: () => {} },
         secondaryButton: { value: '舍弃', action: () => { this.editor = undefined } } })
       return
@@ -135,7 +137,7 @@ export struct OrcaPullRequest {
   private confirm(message: string, button: string, request: PullRequestEdit): void {
     if (!this.canWrite() || !this.snapshot) return
     const token = this.snapshot.token
-    this.getUIContext().showAlertDialog({ message, primaryButton: { value: '取消', action: () => {} },
+    showOrcaAlertDialog(this.getUIContext(), { message, primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: button, action: () => this.write(token, request) } })
   }
 
@@ -387,7 +389,7 @@ export struct OrcaPullRequest {
       Row({ space: 8 }) {
         this.chip('返回', () => this.back())
         if (this.uncertain) this.chip('复制并关闭', () => this.copyDraft())
-        else Button('提交').enabled(this.canWrite() && (request.action === 'body' || this.draft.trim().length > 0))
+        else Button('提交').attributeModifier(orcaButton('primary')).enabled(this.canWrite() && (request.action === 'body' || this.draft.trim().length > 0))
           .onClick(() => this.submit())
       }
     }.padding(12).width('100%').alignItems(HorizontalAlign.Start)
@@ -419,7 +421,7 @@ export struct OrcaPullRequest {
         if (!this.editor) {
           this.chip('刷新', () => {
             if (this.uncertain) {
-              this.getUIContext().showAlertDialog({ message: '已核对上次操作结果？',
+              showOrcaAlertDialog(this.getUIContext(), { message: '已核对上次操作结果？',
                 primaryButton: { value: '继续核对', action: () => this.reload(true, true) },
                 secondaryButton: { value: '已核对', action: () => { this.uncertain = false; this.reload(true) } } })
             } else this.reload(true)

@@ -1,3 +1,5 @@
+import { orcaButton } from '../theme/OrcaButtonStyle'
+import { showOrcaAlertDialog } from '../theme/OrcaAlertDialog'
 import { pasteboard } from '@kit.BasicServicesKit'
 import { CreatedWorkspace, DesktopItem, TaskProject, TaskProjectComment, TaskProjectDetail, TaskProjectDiscussion, TaskProjectSection,
   TaskProjectsSession, TaskProjectTable, TaskProjectView, WorkspaceCreation } from '../orca/mobile'
@@ -83,7 +85,7 @@ export struct OrcaTaskProjects {
     const label = state === 'open' ? '重新打开' : '关闭'
     const row = this.row
     if (!row || !state || this.writing || this.loading) return
-    this.getUIContext().showAlertDialog({ title: `${label}此条目？`, message: row.title,
+    showOrcaAlertDialog(this.getUIContext(), { title: `${label}此条目？`, message: row.title,
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: label, action: () => { if (at === this.request) this.changeState(state) } } })
   }
@@ -109,7 +111,7 @@ export struct OrcaTaskProjects {
     const label = ['合并', '压缩合并', '变基合并'][index]
     const at = this.request
     if (!method || !this.row || !this.detail?.canMerge) return
-    this.getUIContext().showAlertDialog({ title: `${label}此 PR？`, message: this.row.title,
+    showOrcaAlertDialog(this.getUIContext(), { title: `${label}此 PR？`, message: this.row.title,
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: label, action: () => { if (at === this.request) this.merge(method) } } })
   }
@@ -239,8 +241,8 @@ export struct OrcaTaskProjects {
       TextInput({ text: this.link, placeholder: '项目链接或 owner/编号' }).layoutWeight(1).fontColor(this.color)
         .backgroundColor(this.surface).onChange((value: string) => this.link = value)
         .onSubmit(() => { if (this.link.trim()) this.pickProject() })
-      Button('打开').enabled(!this.loading && !!this.link.trim()).onClick(() => this.pickProject())
-      Button('刷新').enabled(!this.loading).onClick(() => this.loadProjects())
+      Button('打开').attributeModifier(orcaButton()).enabled(!this.loading && !!this.link.trim()).onClick(() => this.pickProject())
+      Button('刷新').attributeModifier(orcaButton()).enabled(!this.loading).onClick(() => this.loadProjects())
     }.width('100%').padding({ left: 14, right: 14 })
     List() {
       ForEach(this.projects, (project: TaskProject) => {
@@ -258,7 +260,7 @@ export struct OrcaTaskProjects {
           .enabled(!this.loading && view.supported).onClick(() => this.openView(view))
       }, (view: TaskProjectView) => view.id)
     }.width('100%').layoutWeight(1)
-    if (!this.loading && this.notice) Button('重新加载视图').onClick(() => this.pickProject(project))
+    if (!this.loading && this.notice) Button('重新加载视图').attributeModifier(orcaButton()).onClick(() => this.pickProject(project))
   }
 
   @Builder
@@ -267,8 +269,8 @@ export struct OrcaTaskProjects {
       TextInput({ text: this.query, placeholder: '筛选项目条目' }).layoutWeight(1).fontColor(this.color)
         .backgroundColor(this.surface).onChange((value: string) => this.query = value)
         .onSubmit(() => this.openView(view, this.query))
-      Button('筛选').enabled(!this.loading).onClick(() => this.openView(view, this.query))
-      Button('重置').enabled(!this.loading).onClick(() => this.openView(view))
+      Button('筛选').attributeModifier(orcaButton()).enabled(!this.loading).onClick(() => this.openView(view, this.query))
+      Button('重置').attributeModifier(orcaButton()).enabled(!this.loading).onClick(() => this.openView(view))
     }.width('100%').padding({ left: 14, right: 14 })
     List() {
       ForEach(this.table?.sections ?? [], (section: TaskProjectSection) => {
@@ -305,7 +307,7 @@ export struct OrcaTaskProjects {
             }.width('100%')
             ForEach(this.detail.discussion, (group: TaskProjectDiscussion) => {
               if (group.resolved && !this.expandedThreads.includes(group.id)) {
-                Button(`${group.root.title}已解决的${group.id.startsWith('thread:') ? '线程' : '评论'} · ${group.replies.length + 1} 条`)
+                Button(`${group.root.title}已解决的${group.id.startsWith('thread:') ? '线程' : '评论'} · ${group.replies.length + 1} 条`).attributeModifier(orcaButton())
                   .onClick(() => this.expandedThreads = [...this.expandedThreads, group.id])
               } else {
                 Column({ space: 8 }) {
@@ -319,22 +321,22 @@ export struct OrcaTaskProjects {
             TextArea({ text: this.commentDraft, placeholder: '添加评论' })
               .fontColor(this.color).backgroundColor(this.surface).height(88).enabled(!this.writing)
               .onChange((value: string) => this.commentDraft = value)
-            Button('发送评论').enabled(!this.writing && !!this.commentDraft.trim()).onClick(() => this.saveComment())
+            Button('发送评论').attributeModifier(orcaButton()).enabled(!this.writing && !!this.commentDraft.trim()).onClick(() => this.saveComment())
           }
-          if (this.detail.canStartWorkspace) Button('创建工作区').enabled(!this.loading && !this.writing)
+          if (this.detail.canStartWorkspace) Button('创建工作区').attributeModifier(orcaButton()).enabled(!this.loading && !this.writing)
             .onClick(() => this.startWorkspace(row))
           if (this.detail.url) {
-            Button('在 GitHub 打开').onClick(() => this.onLink(this.detail?.url ?? ''))
-            Button(this.copiedLink ? '已复制' : '复制 GitHub 链接').onClick(() => this.copyLink(this.detail?.url ?? ''))
+            Button('在 GitHub 打开').attributeModifier(orcaButton()).onClick(() => this.onLink(this.detail?.url ?? ''))
+            Button(this.copiedLink ? '已复制' : '复制 GitHub 链接').attributeModifier(orcaButton()).onClick(() => this.copyLink(this.detail?.url ?? ''))
           }
-          if (this.detail.stateAction) Button(this.detail.stateAction === 'open' ? '重新打开条目' : '关闭条目')
+          if (this.detail.stateAction) Button(this.detail.stateAction === 'open' ? '重新打开条目' : '关闭条目').attributeModifier(orcaButton())
             .enabled(!this.loading && !this.writing).onClick(() => this.confirmState(this.detail?.stateAction ?? ''))
           if (this.detail.showMerge) {
             Select([{ value: '合并' }, { value: '压缩合并' }, { value: '变基合并' }]).value('合并 PR')
               .enabled(this.detail.canMerge && !this.loading && !this.writing).onSelect((index: number) => this.confirmMerge(index))
             if (!this.detail.canMerge) Text('合并需要先在桌面 Orca 添加此仓库。').fontSize(13).fontColor(this.muted)
           }
-        } else if (!this.loading) Button('重新加载详情').onClick(() => this.openRow(row))
+        } else if (!this.loading) Button('重新加载详情').attributeModifier(orcaButton()).onClick(() => this.openRow(row))
       }.width('100%').padding(14).alignItems(HorizontalAlign.Start)
     }.width('100%').layoutWeight(1).align(Alignment.TopStart)
   }
@@ -345,7 +347,7 @@ export struct OrcaTaskProjects {
         muted: this.muted, surface: this.surface, onExit: () => this.workspace = undefined, onCreated: this.onWorkspace })
     } else Column() {
       Row({ space: 8 }) {
-        Button('返回').enabled(!this.writing).onClick(() => this.back())
+        Button('返回').attributeModifier(orcaButton()).enabled(!this.writing).onClick(() => this.back())
         Text(this.row?.title ?? this.view?.title ?? this.project?.title ?? 'GitHub 项目')
           .fontSize(18).fontColor(this.color).layoutWeight(1).maxLines(2)
       }.width('100%').padding(14)

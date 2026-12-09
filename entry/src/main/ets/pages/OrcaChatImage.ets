@@ -1,5 +1,7 @@
 import { ChatImage } from '../orca/mobile'
 import { OrcaImagePreview } from './OrcaImagePreview'
+import { OrcaButtonStyle } from '../theme/OrcaButtonStyle'
+import { showOrcaActionSheet } from '../theme/OrcaActionSheet'
 
 @Component
 export struct OrcaChatImage {
@@ -65,7 +67,7 @@ export struct OrcaChatImage {
   }
 
   private showImageActions(): void {
-    this.getUIContext().showActionSheet({ title: '图片操作', message: '', sheets: [
+    showOrcaActionSheet(this.getUIContext(), { title: '图片操作', message: '', sheets: [
       { title: '复制图片', action: () => this.runImageAction('copy') },
       { title: '保存图片', action: () => this.runImageAction('save') },
       { title: '分享…', action: () => this.runImageAction('share') }
@@ -74,17 +76,24 @@ export struct OrcaChatImage {
 
   @Builder
   preview() {
-    Column() {
-      if (this.offersActions()) {
-        Row() {
-          Button('分享').fontSize(13).height(36).enabled(!this.imageActionBusy)
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Text(this.item.label).fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.color)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+        if (this.offersActions()) {
+          Button('分享', { type: ButtonType.Normal })
+            .attributeModifier(new OrcaButtonStyle(this.color, Color.Transparent, 36, 13))
+            .enabled(!this.imageActionBusy)
             .accessibilityText('图片操作').onClick(() => this.showImageActions())
-        }.width('100%').justifyContent(FlexAlign.End)
-      }
+        }
+        Button('关闭', { type: ButtonType.Normal })
+          .attributeModifier(new OrcaButtonStyle(this.color, Color.Transparent, 36, 13))
+          .onClick(() => this.expanded = false)
+      }.width('100%').alignItems(VerticalAlign.Center)
       OrcaImagePreview({ source: this.source, label: this.item.label, resetRequest: this.previewReset,
         onZoom: (value: boolean) => { this.zoomed = value },
         onFailure: () => { this.expanded = false; this.source = '' } })
-    }.width('100%').height('100%').padding(12)
+    }.width('100%').height('100%').padding(12).backgroundColor(this.surface)
   }
 
   build() {
@@ -97,10 +106,17 @@ export struct OrcaChatImage {
         LoadingProgress().width(28).height(28).accessibilityText('正在加载图片')
       } else {
         Text(this.item.label).fontSize(13).fontColor(this.color).maxLines(2)
-        if (this.item.path || this.item.uri) Button('重试图片').fontSize(12).onClick(() => this.load())
+        if (this.item.path || this.item.uri) {
+          Button('重试图片', { type: ButtonType.Normal })
+            .attributeModifier(new OrcaButtonStyle(this.color, Color.Transparent, 32, 12))
+            .onClick(() => this.load())
+        }
       }
     }.width('100%').padding(4).backgroundColor(this.surface).borderRadius(8)
-      .bindSheet($$this.expanded, this.preview(), { title: { title: this.item.label }, height: SheetSize.LARGE,
+      .bindSheet($$this.expanded, this.preview(), {
+        height: SheetSize.LARGE,
+        backgroundColor: this.surface,
+        showClose: false,
         onWillDismiss: (action: DismissSheetAction) => {
           if (this.zoomed && action.reason === DismissReason.PRESS_BACK) this.previewReset += 1
           else action.dismiss()

@@ -1,3 +1,5 @@
+import { orcaButton } from '../theme/OrcaButtonStyle'
+import { showOrcaAlertDialog } from '../theme/OrcaAlertDialog'
 import { pasteboard } from '@kit.BasicServicesKit'
 import { BotDestination, BotSettingsSession, BotWebhook, BotWebhookCall } from '../orca/mobile'
 import { OrcaTheme, ORCA_DARK_THEME } from '../theme/OrcaTheme'
@@ -94,7 +96,7 @@ export struct OrcaBotWebhooks {
   }
 
   private confirmDelete(hook: BotWebhook): void {
-    this.getUIContext().showAlertDialog({ title: `删除「${hook.title}」的 Webhook？`,
+    showOrcaAlertDialog(this.getUIContext(), { title: `删除「${hook.title}」的 Webhook？`,
       message: hook.deletesAutomation ? '关联的自动化和运行记录也会删除。链接将失效，等待中的调用将取消。' : '链接将失效，等待中的调用将取消。',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: hook.deletesAutomation ? '一并删除' : '删除 Webhook', action: () => this.act(hook, 'delete') } })
@@ -163,13 +165,13 @@ export struct OrcaBotWebhooks {
     if (this.secretReady) {
       Text('签名密钥已生成').fontSize(18).fontColor(this.theme.textPrimary)
       Text('复制后把密钥填到发送方。').fontSize(13).fontColor(this.theme.textSecondary)
-      Button('复制签名密钥').onClick(() => this.copyGenerated())
-      Button('完成').onClick(() => { this.closeKeyStep(); this.refresh() })
+      Button('复制签名密钥').attributeModifier(orcaButton()).onClick(() => this.copyGenerated())
+      Button('完成').attributeModifier(orcaButton('primary')).onClick(() => { this.closeKeyStep(); this.refresh() })
     } else if (this.keyStep === 'rotate') {
       Text('轮换密钥').fontSize(18).fontColor(this.theme.textPrimary)
       Toggle({ type: ToggleType.Switch, isOn: this.stopOldKey }).enabled(!this.busy).onChange((on: boolean) => this.stopOldKey = on)
       Text(this.stopOldKey ? '旧密钥立即失效，等待中的调用会取消。' : '旧密钥保留 24 小时。').fontColor(this.theme.textSecondary)
-      Button('轮换').enabled(!this.busy && hook.online).onClick(() => this.rotateKey(hook))
+      Button('轮换').attributeModifier(orcaButton()).enabled(!this.busy && hook.online).onClick(() => this.rotateKey(hook))
     } else {
       Text('发送方').fontSize(14).fontColor(this.theme.textSecondary)
       Select([{ value: 'Standard Webhooks' }, { value: 'GitHub' }, { value: 'Sentry' }, { value: 'Linear' },
@@ -181,11 +183,11 @@ export struct OrcaBotWebhooks {
         Toggle({ type: ToggleType.Switch, isOn: this.generate }).enabled(!this.busy).onChange((on: boolean) => this.generate = on)
       }
       if (this.adapter === 'github' || (this.adapter === 'standard' && this.generate)) {
-        Button('生成').enabled(!this.busy && hook.online).onClick(() => this.saveSecret(hook))
+        Button('生成').attributeModifier(orcaButton()).enabled(!this.busy && hook.online).onClick(() => this.saveSecret(hook))
       } else {
         TextInput({ placeholder: '粘贴发送方的签名密钥' }).type(InputType.Password).enabled(!this.busy)
           .onChange((value: string) => this.secret = value)
-        Button('保存').enabled(!this.busy && hook.online).onClick(() => this.saveSecret(hook))
+        Button('保存').attributeModifier(orcaButton('primary')).enabled(!this.busy && hook.online).onClick(() => this.saveSecret(hook))
       }
     }
   }
@@ -228,13 +230,13 @@ export struct OrcaBotWebhooks {
     Text(hook.detail).fontColor(this.theme.textSecondary).fontSize(13)
     if (hook.filters) Text(`仅当 · ${hook.filters}`).fontColor(this.theme.textSecondary).fontSize(13)
     if (hook.picks.length) Text(`传入字段 · ${hook.picks.join('、')}`).fontColor(this.theme.textSecondary).fontSize(13)
-    Button('复制 URL').enabled(!this.busy && hook.online).onClick(() => this.copy(hook, 'url'))
-    Button('在聊天中编辑').enabled(!this.busy).onClick(() => this.draft(hook.id))
-    if (hook.state === 'paused') Button('恢复')
+    Button('复制 URL').attributeModifier(orcaButton()).enabled(!this.busy && hook.online).onClick(() => this.copy(hook, 'url'))
+    Button('在聊天中编辑').attributeModifier(orcaButton()).enabled(!this.busy).onClick(() => this.draft(hook.id))
+    if (hook.state === 'paused') Button('恢复').attributeModifier(orcaButton())
       .enabled(!this.busy && hook.online).onClick(() => this.act(hook, 'pause'))
     Row({ space: 8 }) {
       Text(`最近调用${hook.pending ? ` · ${hook.pending} 条等待处理` : ''}`).fontColor(this.theme.textPrimary).layoutWeight(1)
-      if (this.calls.length > 5) Button(this.showAllCalls ? '收起' : '显示全部').fontSize(13)
+      if (this.calls.length > 5) Button(this.showAllCalls ? '收起' : '显示全部').attributeModifier(orcaButton()).fontSize(13)
         .onClick(() => this.showAllCalls = !this.showAllCalls)
     }.width('100%')
     if (!this.calls.length && !this.busy) Text('暂无调用').fontColor(this.theme.textSecondary).fontSize(13)
@@ -246,13 +248,13 @@ export struct OrcaBotWebhooks {
   build() {
     Column() {
       Row({ space: 8 }) {
-        Button('返回').onClick(() => this.back())
+        Button('返回').attributeModifier(orcaButton()).onClick(() => this.back())
         Text('Webhooks').fontSize(18).fontColor(this.theme.textPrimary).layoutWeight(1)
         if (!this.keyStep && this.hooks.find((hook: BotWebhook) => hook.id === this.picked)) {
-          Button('⋯').accessibilityText('更多操作').onClick(() => this.menuOpen = true)
+          Button('⋯').attributeModifier(orcaButton()).accessibilityText('更多操作').onClick(() => this.menuOpen = true)
             .bindMenu(this.menuOpen, this.hookMenu(this.hooks.find((hook: BotWebhook) => hook.id === this.picked)!),
               { onDisappear: () => this.menuOpen = false })
-        } else if (!this.keyStep) Button('刷新').enabled(!this.busy).onClick(() => this.refresh())
+        } else if (!this.keyStep) Button('刷新').attributeModifier(orcaButton()).enabled(!this.busy).onClick(() => this.refresh())
       }.width('100%').padding(14)
       Scroll() {
         Column({ space: 10 }) {
@@ -270,7 +272,7 @@ export struct OrcaBotWebhooks {
               }.alignItems(HorizontalAlign.Start).width('100%').padding(12).backgroundColor(this.theme.bgPanel).borderRadius(12)
                 .enabled(!this.busy).onClick(() => { this.picked = hook.id; this.refresh() })
             }, (hook: BotWebhook) => JSON.stringify([hook.id, hook.state, hook.lastAt, hook.detail]))
-            Button('在聊天中添加').enabled(!this.busy).onClick(() => this.draft(''))
+            Button('在聊天中添加').attributeModifier(orcaButton()).enabled(!this.busy).onClick(() => this.draft(''))
           }
           if (this.busy) LoadingProgress().width(24).height(24)
           if (this.message) Text(this.message).fontSize(13).fontColor(this.theme.textSecondary)

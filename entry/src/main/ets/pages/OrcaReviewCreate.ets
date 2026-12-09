@@ -1,3 +1,5 @@
+import { orcaButton } from '../theme/OrcaButtonStyle'
+import { showOrcaAlertDialog } from '../theme/OrcaAlertDialog'
 import { ReviewCreateResult, ReviewCreateSession, ReviewCreateView } from '../orca/mobile'
 import { ORCA_DARK_THEME, OrcaTheme, orcaIconTint } from '../theme/OrcaTheme'
 
@@ -24,7 +26,7 @@ export struct OrcaReviewCreate {
   private back(): void {
     if (this.busy) return
     if (!this.outcome && this.view && (this.base !== this.view.base || this.title !== this.view.title || this.body !== this.view.body || this.draft)) {
-      this.getUIContext().showAlertDialog({ message: '舍弃还没保存的改动？',
+      showOrcaAlertDialog(this.getUIContext(), { message: '舍弃还没保存的改动？',
         primaryButton: { value: '继续编辑', action: () => {} }, secondaryButton: { value: '舍弃', action: this.onExit } })
     } else this.onExit()
   }
@@ -77,8 +79,8 @@ export struct OrcaReviewCreate {
           if (this.error) Text(this.error).fontSize(14).fontColor(this.theme.statusRed).width('100%')
           if (this.outcome) {
             Text(this.outcome.warning || '已创建评审').fontSize(16).fontColor(this.theme.textPrimary)
-            if (this.outcome.url) Button('打开评审').onClick(() => { if (this.outcome?.url) this.onLink(this.outcome.url) })
-            Button('完成').onClick(this.onExit)
+            if (this.outcome.url) Button('打开评审').attributeModifier(orcaButton()).onClick(() => { if (this.outcome?.url) this.onLink(this.outcome.url) })
+            Button('完成').attributeModifier(orcaButton('primary')).onClick(this.onExit)
           } else if (this.view) {
             if (this.view.branch) Text(`来源分支 · ${this.view.branch}`).fontSize(14).fontColor(this.theme.textSecondary).width('100%')
             this.field('目标分支', this.base, (value: string) => { this.base = value })
@@ -91,10 +93,10 @@ export struct OrcaReviewCreate {
                 .accessibilityText('草稿').onChange((value: boolean) => { this.draft = value })
             }.width('100%')
             if (this.view.reason) Text(this.view.reason).fontSize(14).fontColor(this.theme.textSecondary).width('100%')
-            Button(this.view.push ? '推送并创建' : '创建').enabled(!this.busy && !this.view.reason &&
+            Button(this.view.push ? '推送并创建' : '创建').attributeModifier(orcaButton('primary')).enabled(!this.busy && !this.view.reason &&
               !!this.base.trim() && !!this.title.trim()).onClick(() => this.save())
           }
-          if (!this.busy && !this.outcome && (this.error || this.view?.reason)) Button('重新检查').onClick(() => this.load())
+          if (!this.busy && !this.outcome && (this.error || this.view?.reason)) Button('重新检查').attributeModifier(orcaButton()).onClick(() => this.load())
           if (this.busy) LoadingProgress().width(24).height(24).color(this.theme.textSecondary)
         }.width('100%').constraintSize({ maxWidth: 700 }).padding({ left: 16, right: 16, top: 8, bottom: 24 })
       }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)

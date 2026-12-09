@@ -1,3 +1,4 @@
+import { showOrcaAlertDialog } from '../theme/OrcaAlertDialog'
 import { pasteboard } from '@kit.BasicServicesKit'
 import { OrcaBotGroups } from './OrcaBotGroups'
 import { OrcaBotItems } from './OrcaBotItems'
@@ -14,7 +15,8 @@ import {
   WorkspaceFilterOption, WorkspaceRemoval, WorkspaceRow, WorkspaceSection, WorkspaceStatusOption, WorkspaceViewChoice
 } from '../orca/mobile'
 import { ORCA_DARK_THEME, OrcaTheme, orcaIconTint } from '../theme/OrcaTheme'
-import { OrcaButtonStyle } from '../theme/OrcaButtonStyle'
+import { showOrcaActionSheet } from '../theme/OrcaActionSheet'
+import { OrcaButtonStyle, orcaButton } from '../theme/OrcaButtonStyle'
 import { OrcaChat } from './OrcaChat'
 import { OrcaBrowser } from './OrcaBrowser'
 import { OrcaGroup } from './OrcaGroup'
@@ -29,6 +31,8 @@ import { OrcaImagePreview } from './OrcaImagePreview'
 
 @Component
 export struct OrcaWorkspaces {
+  @StorageProp('orcaTitleRightInset') private titleRightInset: number = 0
+  @StorageProp('orcaTitleBarHeight') private titleBarHeight: number = 0
   @Prop desktop?: DesktopConnection = undefined
   @Prop hostName: string = ''
   @Prop @Watch('catalogMenuChanged') catalogMenuRequest: string = ''
@@ -248,9 +252,11 @@ export struct OrcaWorkspaces {
   @State private tabsLoading: boolean = false
   @State private tabsError: string = ''
   private secondKey: string = ''
+  private wasConnected: boolean = false
 
   aboutToAppear(): void {
     this.mounted = true
+    this.wasConnected = this.connected()
     this.pendingNotification = this.notification
     this.pendingInitialView = this.initialView
     void this.desktop?.cachedWorkspaces().then((rows: WorkspaceRow[]) => {
@@ -274,7 +280,9 @@ export struct OrcaWorkspaces {
   }
 
   private connectedChanged(): void {
-    if (!this.connected()) {
+    const nowConnected = this.connected()
+    if (!nowConnected) {
+      this.wasConnected = false
       if (this.connection === 'auth-failed') {
         this.offlineWorkspaces = []
         this.stopPane()
@@ -286,9 +294,13 @@ export struct OrcaWorkspaces {
       this.stopFileDecorations()
       return
     }
+    if (this.wasConnected) return
+    this.wasConnected = true
     if (this.newTabOpen) this.readNewTab()
     if (this.openPendingInitialView()) return
-    if (this.screen === 'catalog' || this.pendingNotification) this.loadCatalog()
+    if (this.screen === 'catalog' || this.pendingNotification) {
+      this.loadCatalog(this.catalogLoaded && this.workspaceSections.length > 0)
+    }
     else if (this.screen === 'session') this.retryTabs()
     else this.watchTabs()
     if (this.screen === 'files') {
@@ -388,12 +400,13 @@ export struct OrcaWorkspaces {
     if (this.connected() && !this.openNotificationWorkspace()) this.loadCatalog()
   }
 
-  private async loadCatalog(): Promise<void> {
+  private async loadCatalog(silent: boolean = false): Promise<void> {
     const desktop = this.desktop
     if (!desktop || !this.foreground || !this.connected()) return
     const serial = ++this.catalogRead
     const epoch = this.routeEpoch
-    this.loading = true
+    const quiet = silent && this.catalogLoaded && this.workspaceSections.length > 0
+    if (!quiet) this.loading = true
     this.notice = ''
     this.catalogError = ''
     this.showCatalogDetails = false
@@ -420,7 +433,7 @@ export struct OrcaWorkspaces {
         if (this.screen !== 'catalog') this.notice = this.catalogError
       }
     } finally {
-      if (serial === this.catalogRead && epoch === this.routeEpoch) this.loading = false
+      if (!quiet && serial === this.catalogRead && epoch === this.routeEpoch) this.loading = false
     }
   }
 
@@ -664,7 +677,7 @@ export struct OrcaWorkspaces {
     const botId = this.newTabOptions?.botId
     const epoch = this.routeEpoch
     if (!botId) return
-    this.getUIContext().showAlertDialog({
+    showOrcaAlertDialog(this.getUIContext(), {
       title: '新建主聊天？', message: 'Bot 会从一段新的主聊天开始。已有聊天仍可查看。',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '新建', action: () => {
@@ -787,7 +800,7 @@ export struct OrcaWorkspaces {
     const desktop = this.desktop
     if (!row || !desktop) return
     const epoch = this.routeEpoch
-    this.getUIContext().showAlertDialog({
+    showOrcaAlertDialog(this.getUIContext(), {
       message: `关闭桌面上的「${tab.title}」？`,
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '关闭', action: () => {
@@ -824,7 +837,7 @@ export struct OrcaWorkspaces {
     if (latest?.terminalChat) sheets.unshift({ title: this.wantsTerminalChat(latest) ? '切换到终端' : '切换到聊天',
       action: () => this.toggleTerminalChat(latest.id, route) })
     if (canContinue) sheets.unshift({ title: '在聊天中继续', action: () => { void this.continueTerminal(tab, route, serial) } })
-    if (sheets.length) this.getUIContext().showActionSheet({ title: tab.title, message: '', sheets })
+    if (sheets.length) showOrcaActionSheet(this.getUIContext(), { title: tab.title, message: '', sheets }, this.theme)
   }
 
   private async toggleTerminalChat(tabId: string, route: number): Promise<void> {
@@ -1135,10 +1148,10 @@ export struct OrcaWorkspaces {
 
   private fileActions(file: FileEntry): void {
     vibrate('impact')
-    this.getUIContext().showActionSheet({ title: file.name, message: '', sheets: [
+    showOrcaActionSheet(this.getUIContext(), { title: file.name, message: '', sheets: [
       { title: '复制名称', action: () => { this.copyFileLabel(file.name) } },
       { title: '复制相对路径', action: () => { this.copyFileLabel(file.path) } }
-    ] })
+    ] }, this.theme)
   }
 
   private async saveFile(): Promise<void> {
@@ -1168,7 +1181,7 @@ export struct OrcaWorkspaces {
   private leaveEditor(then: () => void): void {
     if (this.loading && this.editingFile) return
     if (!this.editingFile || this.file?.content === this.fileDraft) { then(); return }
-    this.getUIContext().showAlertDialog({ message: '舍弃还没保存的改动？',
+    showOrcaAlertDialog(this.getUIContext(), { message: '舍弃还没保存的改动？',
       primaryButton: { value: '继续编辑', action: () => {} },
       secondaryButton: { value: '舍弃', action: () => { this.editingFile = false; this.fileDraft = ''; then() } } })
   }
@@ -1253,7 +1266,7 @@ export struct OrcaWorkspaces {
     if (this.loading || this.gitUncertain || this.gitSnapshot?.readError) return
     const epoch = this.routeEpoch
     const snapshot = this.gitSnapshot
-    this.getUIContext().showAlertDialog({ title: '丢弃修改', message: `丢弃「${entry.path}」的修改？此操作无法撤销。`,
+    showOrcaAlertDialog(this.getUIContext(), { title: '丢弃修改', message: `丢弃「${entry.path}」的修改？此操作无法撤销。`,
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '丢弃', action: () => {
         if (this.routeEpoch === epoch && this.gitSnapshot === snapshot) this.gitWrite(entry, 'discard')
@@ -1295,7 +1308,7 @@ export struct OrcaWorkspaces {
     const title = this.gitConflictLabel(action)
     const epoch = this.routeEpoch
     const message = entry ? `${title}「${entry.path}」？` : `${title}？`
-    this.getUIContext().showAlertDialog({ message: message,
+    showOrcaAlertDialog(this.getUIContext(), { message: message,
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: title, action: () => { if (this.routeEpoch === epoch) this.writeGitConflict(action, entry) } } })
   }
@@ -1760,9 +1773,9 @@ export struct OrcaWorkspaces {
     const desktop = this.desktop
     if (!desktop || !this.connected() || this.catalogWriting) return
     if (!row.canEdit) {
-      if (row.canRemove) this.getUIContext().showActionSheet({ title: row.name, message: '', sheets: [
+      if (row.canRemove) showOrcaActionSheet(this.getUIContext(), { title: row.name, message: '', sheets: [
         { title: '移除工作区', action: () => { this.inspectRemoval(row) } }
-      ] })
+      ] }, this.theme)
       return
     }
     const read = ++this.workspaceMenuRead
@@ -1773,7 +1786,7 @@ export struct OrcaWorkspaces {
     const history = results[1]
     if (!this.mounted || !this.connected() || this.catalogWriting || read !== this.workspaceMenuRead ||
       epoch !== this.routeEpoch) return
-    this.getUIContext().showActionSheet({ title: row.name, message: '', sheets: [
+    showOrcaActionSheet(this.getUIContext(), { title: row.name, message: '', sheets: [
       { title: '源代码管理', action: () => {
         this.gitFromCatalog = true
         this.selected = row
@@ -1797,7 +1810,7 @@ export struct OrcaWorkspaces {
       } as SheetInfo] : []),
       ...(row.canSleep ? [{ title: '休眠', action: () => { this.sleepWorkspace(row) } } as SheetInfo] : []),
       ...(row.canRemove ? [{ title: '删除', action: () => { this.inspectRemoval(row) } } as SheetInfo] : [])
-    ] })
+    ] }, this.theme)
   }
 
   private cancelRemoval(): void {
@@ -2007,9 +2020,9 @@ export struct OrcaWorkspaces {
   }
 
   private showWorkspaceStatuses(row: WorkspaceRow): void {
-    this.getUIContext().showActionSheet({ title: '状态', message: '', sheets: this.workspaceStatuses.map((status): SheetInfo => ({
+    showOrcaActionSheet(this.getUIContext(), { title: '状态', message: '', sheets: this.workspaceStatuses.map((status): SheetInfo => ({
       title: status.label, action: () => { this.writeWorkspaceStatus(row, status.id) }
-    })) })
+    })) }, this.theme)
   }
 
   private async writeWorkspaceStatus(row: WorkspaceRow, status: string): Promise<void> {
@@ -2312,7 +2325,7 @@ export struct OrcaWorkspaces {
           Image($rawfile(`orca-mobile/mascots/${template.mascot}.webp`)).width(56).height(56).objectFit(ImageFit.Contain)
           Text(`${this.botCategory(template.category)} · Orca`).fontSize(13).fontColor(this.muted)
           Text(template.description).fontSize(14).fontColor(this.color).textAlign(TextAlign.Center)
-          Button('使用模板…').width('100%').onClick(() => this.selectBotTemplate(template))
+          Button('使用模板…').attributeModifier(orcaButton()).width('100%').onClick(() => this.selectBotTemplate(template))
           Column({ space: 8 }) {
             ForEach(template.examples, (example: string) => {
               Text(example).fontSize(14).fontColor(this.color).width('100%')
@@ -2376,15 +2389,15 @@ export struct OrcaWorkspaces {
   botImportForm() {
     Column({ space: 10 }) {
       Row({ space: 8 }) {
-        Button('返回').enabled(!this.botCreating).onClick(() => this.backBotImport())
+        Button('返回').attributeModifier(orcaButton()).enabled(!this.botCreating).onClick(() => this.backBotImport())
         Text('从其他应用导入').fontSize(16).fontColor(this.theme.textPrimary).layoutWeight(1)
-        if (!this.botExportOpen) Button('刷新').enabled(!this.botCreating && !this.botImportLoading).onClick(() => this.readBotImports())
+        if (!this.botExportOpen) Button('刷新').attributeModifier(orcaButton()).enabled(!this.botCreating && !this.botImportLoading).onClick(() => this.readBotImports())
       }.width('100%')
       Text(`运行在 ${this.botComputers.find((item: DesktopItem) => item.id === this.botComputer)?.title || this.hostName}`)
         .fontSize(13).fontColor(this.theme.textSecondary).width('100%')
       if (this.botImportLoading) LoadingProgress().width(24).height(24)
       if (this.botExportOpen) {
-        Button('复制给原 Bot 的导出说明').enabled(!this.botCreating).onClick(() => {
+        Button('复制给原 Bot 的导出说明').attributeModifier(orcaButton()).enabled(!this.botCreating).onClick(() => {
           const prompt = this.desktop?.botExportPrompt()
           if (prompt) this.copyFileLabel(prompt)
         })
@@ -2414,10 +2427,10 @@ export struct OrcaWorkspaces {
         Text('密钥和登录保留在原应用。').fontSize(13).fontColor(this.theme.textSecondary)
         if (!this.botName.trim() && !this.botExportOpen &&
           this.botImports.some((row: DesktopItem) => row.id === this.botImportId && row.enabled === false)) {
-          Button(this.botCreating ? '正在打开…' : '更新原 Bot').enabled(this.connected() && !this.botCreating && !this.botImportLoading)
+          Button(this.botCreating ? '正在打开…' : '更新原 Bot').attributeModifier(orcaButton()).enabled(this.connected() && !this.botCreating && !this.botImportLoading)
             .onClick(() => this.continueBotImport())
         } else {
-          Button(this.botCreating ? '正在导入…' : '导入为新 Bot').enabled(!!this.botImportId && this.botCanCreate())
+          Button(this.botCreating ? '正在导入…' : '导入为新 Bot').attributeModifier(orcaButton()).enabled(!!this.botImportId && this.botCanCreate())
             .onClick(() => this.saveBot())
         }
       }
@@ -2429,11 +2442,11 @@ export struct OrcaWorkspaces {
   botFolderForm() {
     Column({ space: 8 }) {
       Row({ space: 8 }) {
-        Button('返回').onClick(() => this.backBotImport())
+        Button('返回').attributeModifier(orcaButton()).onClick(() => this.backBotImport())
         Text('选择导出文件夹').fontSize(16).fontColor(this.theme.textPrimary).layoutWeight(1)
-        if (this.botFolderPath.length > 1) Button('上一级').enabled(!this.botImportLoading)
+        if (this.botFolderPath.length > 1) Button('上一级').attributeModifier(orcaButton()).enabled(!this.botImportLoading)
           .onClick(() => this.openImportFolder(this.botFolderPath[this.botFolderPath.length - 2], true))
-        else Button('主目录').enabled(!this.botImportLoading).onClick(() => this.openImportFolder('home'))
+        else Button('主目录').attributeModifier(orcaButton()).enabled(!this.botImportLoading).onClick(() => this.openImportFolder('home'))
       }.width('100%')
       if (this.botImportFolder) {
         Text(this.botImportFolder.detail).fontSize(13).fontColor(this.theme.textSecondary).width('100%').maxLines(2)
@@ -2443,10 +2456,10 @@ export struct OrcaWorkspaces {
               .onClick(() => this.openImportFolder(folder.id))
           }, (folder: DesktopItem) => folder.id)
         }.width('100%').layoutWeight(1)
-        Button('选定此文件夹').enabled(!this.botImportLoading && !!this.botImportFolder.id).onClick(() => {
+        Button('选定此文件夹').attributeModifier(orcaButton()).enabled(!this.botImportLoading && !!this.botImportFolder.id).onClick(() => {
           if (this.botImportFolder) this.chooseExportFolder(this.botImportFolder)
         })
-      } else if (!this.botImportLoading) Button('重试').onClick(() => this.openImportFolder(''))
+      } else if (!this.botImportLoading) Button('重试').attributeModifier(orcaButton()).onClick(() => this.openImportFolder(''))
       if (this.botImportLoading) LoadingProgress().width(24).height(24)
       if (this.botCreateError) Text(this.botCreateError).fontSize(13).fontColor(this.theme.statusRed).width('100%')
     }.width('100%').height('100%').padding(16)
@@ -2501,11 +2514,11 @@ export struct OrcaWorkspaces {
       if (this.botTemplates.length > 0) {
         Row() {
           Text('使用模板').fontColor(this.theme.textPrimary).layoutWeight(1)
-          Button(this.botTemplates.find((item) => item.id === this.botTemplateId)?.title ?? '浏览模板')
+          Button(this.botTemplates.find((item) => item.id === this.botTemplateId)?.title ?? '浏览模板').attributeModifier(orcaButton())
             .enabled(!this.botCreating).onClick(() => this.botTemplatesOpen = true)
         }.width('100%')
       }
-      Button('从其他应用导入').enabled(!this.botCreating && !this.botChoicesLoading && this.botAgents.length > 0)
+      Button('从其他应用导入').attributeModifier(orcaButton()).enabled(!this.botCreating && !this.botChoicesLoading && this.botAgents.length > 0)
         .onClick(() => this.readBotImports())
       if (this.botCreateError) {
         Text(this.botCreateError).fontSize(13).fontColor(this.theme.statusRed).width('100%')
@@ -2913,7 +2926,7 @@ export struct OrcaWorkspaces {
                 }.width('100%').gesture(LongPressGesture().onAction(() => this.leaveEditor(() => this.tabActions(tab))))
               }, (tab: SessionTab) => `${tab.id}:${tab.title}`)
             }
-          }.width('100%').padding({ left: 8, right: 8, top: 16, bottom: 12 }).alignItems(HorizontalAlign.Start)
+          }.width('100%').padding({ left: 8, right: 8, top: this.titleBarHeight > 0 ? this.titleBarHeight : 16, bottom: 12 }).alignItems(HorizontalAlign.Start)
         }.width('100%').layoutWeight(1).align(Alignment.TopStart).scrollBar(BarState.Off)
         Button({ type: ButtonType.Capsule }) {
           Row({ space: 8 }) {
@@ -2942,7 +2955,7 @@ export struct OrcaWorkspaces {
           Image($r('app.media.ic_chevron_left')).width(20).height(20).colorFilter(orcaIconTint(this.theme.textPrimary))
         }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText('返回工作区')
           .onClick(() => this.goBack())
-        Blank().width(44)
+        if (this.titleRightInset <= 0) Blank().width(44)
         Column({ space: 2 }) {
           Text(this.tab?.title || this.selected?.name || '').fontSize(16).fontWeight(FontWeight.Medium)
             .fontColor(this.theme.textPrimary).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -2971,9 +2984,9 @@ export struct OrcaWorkspaces {
               else action.dismiss()
             }
           })
-      }.height(52).padding({ left: 8, right: 8 }).width('100%')
+      }.height(Math.max(52, this.titleBarHeight)).padding({ left: 8, right: 8 + this.titleRightInset }).width('100%')
         .gesture(PanGesture({ direction: PanDirection.Horizontal, distance: 28 }).onActionEnd((event: GestureEvent) => {
-          if (event.offsetX < -30) this.sessionSidebarOpen = true
+          if (this.titleBarHeight === 0 && event.offsetX < -30) this.sessionSidebarOpen = true
         }))
       if (this.tab && this.tabsError) {
         Text(this.tabsError).fontSize(13).fontColor(this.theme.textSecondary).padding({ left: 12, right: 12 })
@@ -3443,7 +3456,7 @@ export struct OrcaWorkspaces {
             this.listRow(branch.title, branch.detail)
           }.enabled(!this.loading && branch.enabled !== false).onClick(() => {
             const at = this.routeEpoch
-            this.getUIContext().showAlertDialog({ message: `切换到「${branch.title}」？`,
+            showOrcaAlertDialog(this.getUIContext(), { message: `切换到「${branch.title}」？`,
               primaryButton: { value: '取消', action: () => {} },
               secondaryButton: { value: '切换', action: () => { if (at === this.routeEpoch) this.switchBranch(branch.id) } } })
           })
@@ -3472,7 +3485,7 @@ export struct OrcaWorkspaces {
       }.padding(12)
       Row({ space: 6 }) {
         this.chip('快进更新', () => this.gitWrite(undefined, 'pull'))
-        this.chip('推送', () => this.getUIContext().showAlertDialog({ message: '将当前分支推送到远端？',
+        this.chip('推送', () => showOrcaAlertDialog(this.getUIContext(), { message: '将当前分支推送到远端？',
           primaryButton: { value: '取消', action: () => {} },
           secondaryButton: { value: '推送', action: () => this.gitWrite(undefined, 'push') } }))
         this.chip(this.gitUncertain ? '刷新核对' : '刷新', () => this.loadGit())

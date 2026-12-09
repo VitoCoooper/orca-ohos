@@ -1,5 +1,8 @@
+import { orcaButton } from '../theme/OrcaButtonStyle'
+import { showOrcaAlertDialog } from '../theme/OrcaAlertDialog'
 import { BotGroupList, BotGroupManager, BotGroupRow, BotOrderRow, DesktopItem } from '../orca/mobile'
 import { ORCA_DARK_THEME, OrcaTheme, orcaIconTint } from '../theme/OrcaTheme'
+import { showOrcaActionSheet } from '../theme/OrcaActionSheet'
 
 @Component
 export struct OrcaBotGroups {
@@ -137,19 +140,19 @@ export struct OrcaBotGroups {
     for (const bot of this.bots.filter((item) => group.bots.includes(item.id))) {
       actions.push({ title: bot.title, action: () => { this.setReply(group, 'bot', bot.id) } })
     }
-    this.getUIContext().showActionSheet({ title: '默认回复方式', message: '', sheets: actions })
+    showOrcaActionSheet(this.getUIContext(), { title: '默认回复方式', message: '', sheets: actions }, this.theme)
   }
 
   private actions(group: BotGroupRow): void {
     if (this.busy) return
-    this.getUIContext().showActionSheet({ title: group.title, message: `默认回复 · ${this.replyLabel(group)}`, sheets: [
+    showOrcaActionSheet(this.getUIContext(), { title: group.title, message: `默认回复 · ${this.replyLabel(group)}`, sheets: [
       { title: '编辑名称和成员', action: () => this.edit(group) },
       { title: '默认回复方式', action: () => this.selectReply(group) },
       { title: '删除群聊', action: () => {
-        this.getUIContext().showAlertDialog({ title: `删除「${group.title}」？`, message: '保留群聊里的 Bots。',
+        showOrcaAlertDialog(this.getUIContext(), { title: `删除「${group.title}」？`, message: '保留群聊里的 Bots。',
           primaryButton: { value: '取消', action: () => {} }, secondaryButton: { value: '删除', action: () => { this.remove(group) } } })
       } }
-    ] })
+    ] }, this.theme)
   }
 
   @Builder
@@ -178,7 +181,7 @@ export struct OrcaBotGroups {
         Text('请在群聊所属电脑的 Orca 中添加或移除这些成员。')
           .fontSize(13).fontColor(this.theme.textSecondary).width('100%')
       }
-      Button(this.group ? '保存' : '创建').enabled(!this.busy && !!this.name.trim() && this.picks.length >= (this.group ? 1 : 2))
+      Button(this.group ? '保存' : '创建').attributeModifier(orcaButton('primary')).enabled(!this.busy && !!this.name.trim() && this.picks.length >= (this.group ? 1 : 2))
         .onClick(() => this.save())
     }.width('100%')
   }
@@ -191,10 +194,10 @@ export struct OrcaBotGroups {
         }.width(42).height(42).padding(0).backgroundColor(Color.Transparent).accessibilityText('返回').onClick(() => this.back())
         Text(this.reordering ? '重新排列 Bots' : this.editing ? (this.group ? '编辑群聊' : '新建群聊') : 'Bots 群聊')
           .fontSize(18).fontWeight(FontWeight.Medium).fontColor(this.theme.textPrimary).layoutWeight(1)
-        if (this.reordering) Button('完成').fontSize(13).enabled(!this.busy).onClick(() => this.back())
+        if (this.reordering) Button('完成').attributeModifier(orcaButton('primary')).fontSize(13).enabled(!this.busy).onClick(() => this.back())
         else if (!this.editing) {
-          if (this.order.length >= 2) Button('重新排列').fontSize(13).enabled(!this.busy).onClick(() => this.startReorder())
-          Button('新建').fontSize(13).enabled(!this.busy && this.bots.length >= 2).onClick(() => this.edit())
+          if (this.order.length >= 2) Button('重新排列').attributeModifier(orcaButton()).fontSize(13).enabled(!this.busy).onClick(() => this.startReorder())
+          Button('新建').attributeModifier(orcaButton()).fontSize(13).enabled(!this.busy && this.bots.length >= 2).onClick(() => this.edit())
         }
       }.width('100%').height(52).padding({ left: 6, right: 16 })
       if (this.reordering) {
@@ -219,7 +222,7 @@ export struct OrcaBotGroups {
         Column({ space: 12 }) {
           if (this.error) {
             Text(this.error).fontSize(13).fontColor(this.theme.statusRed).width('100%')
-            if (!this.editing) Button('重试').enabled(!this.busy).onClick(() => this.load())
+            if (!this.editing) Button('重试').attributeModifier(orcaButton()).enabled(!this.busy).onClick(() => this.load())
           }
           if (this.editing) this.form()
           else {

@@ -1,5 +1,7 @@
+import { showOrcaAlertDialog } from '../theme/OrcaAlertDialog'
 import { BotChatsSession, BotDestination, BotItemActivityAnswer, BotItemDetails, BotItemEvent, BotItemOption, BotItemQuestion, BotItemRow, BotItemSelection, BotItemsSession, ChatAttachment, ChatImage, DesktopItem } from '../orca/mobile'
 import { ORCA_DARK_THEME, OrcaTheme } from '../theme/OrcaTheme'
+import { showOrcaActionSheet } from '../theme/OrcaActionSheet'
 import { OrcaMarkdown } from './OrcaMarkdown'
 import { OrcaBotChats } from './OrcaBotChats'
 import { OrcaChatImage } from './OrcaChatImage'
@@ -50,7 +52,7 @@ export struct OrcaBotItems {
     if (this.checked.length) { this.checked = []; return }
     if (!this.uid) { this.onExit(); return }
     if (this.draft.trim() || this.photos.length) {
-      this.getUIContext().showAlertDialog({ title: '放弃留言和照片？', message: '未发送的回答会保留。',
+      showOrcaAlertDialog(this.getUIContext(), { title: '放弃留言和照片？', message: '未发送的回答会保留。',
         primaryButton: { value: '继续编辑', action: () => {} },
         secondaryButton: { value: '放弃', action: () => this.closeItem() } })
     } else this.closeItem()
@@ -177,18 +179,18 @@ export struct OrcaBotItems {
 
   private rowMenu(item: BotItemRow): void {
     if (this.busy || this.checked.length) return
-    this.getUIContext().showActionSheet({ title: item.title, message: '', sheets: [
+    showOrcaActionSheet(this.getUIContext(), { title: item.title, message: '', sheets: [
       { title: '打开', action: () => this.openItem(item.uid) },
       { title: '选择', action: () => this.toggle(item.uid) },
       { title: '移至', action: () => { this.toggle(item.uid); this.chooseMove() } }
-    ] })
+    ] }, this.theme)
   }
 
   private chooseMove(): void {
     const choices = this.statuses.filter((status) => this.items.some((row) => this.checked.includes(row.uid) && row.status !== status.id))
     if (!choices.length) return
-    this.getUIContext().showActionSheet({ title: '移至', message: '', sheets: choices
-      .map((row: DesktopItem): SheetInfo => ({ title: row.title, action: () => { this.status = row.id; this.note = '' } })) })
+    showOrcaActionSheet(this.getUIContext(), { title: '移至', message: '', sheets: choices
+      .map((row: DesktopItem): SheetInfo => ({ title: row.title, action: () => { this.status = row.id; this.note = '' } })) }, this.theme)
   }
 
   private async move(): Promise<void> {
@@ -251,13 +253,13 @@ export struct OrcaBotItems {
   }
 
   private chooseStatus(page: BotItemDetails): void {
-    this.getUIContext().showActionSheet({ title: '更改状态', message: '', sheets: page.statuses.filter((row) => row.id !== page.item.status)
-      .map((row: DesktopItem): SheetInfo => ({ title: row.title, action: () => { this.status = row.id; this.note = '' } })) })
+    showOrcaActionSheet(this.getUIContext(), { title: '更改状态', message: '', sheets: page.statuses.filter((row) => row.id !== page.item.status)
+      .map((row: DesktopItem): SheetInfo => ({ title: row.title, action: () => { this.status = row.id; this.note = '' } })) }, this.theme)
   }
 
   private chooseSnooze(item: BotItemRow): void {
     if (item.snoozedUntil > Date.now()) { void this.write('snooze'); return }
-    this.getUIContext().showActionSheet({ title: '稍后提醒', message: '', sheets: [
+    showOrcaActionSheet(this.getUIContext(), { title: '稍后提醒', message: '', sheets: [
       { title: '1 小时后', action: () => this.write('snooze', Date.now() + 3600000) },
       { title: '明天', action: () => {
         const tomorrow = new Date()
@@ -265,7 +267,7 @@ export struct OrcaBotItems {
         tomorrow.setHours(9, 0, 0, 0)
         void this.write('snooze', tomorrow.getTime())
       } }
-    ] })
+    ] }, this.theme)
   }
 
   @Builder

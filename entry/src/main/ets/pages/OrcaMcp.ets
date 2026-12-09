@@ -1,7 +1,8 @@
+import { showOrcaAlertDialog } from '../theme/OrcaAlertDialog'
 import { common } from '@kit.AbilityKit'
 import { DesktopItem, McpApp, McpDiscoveredServer, McpHeader, McpInventory, McpLoginSession, McpLoginView, McpProblem, McpServer, McpSession, openDeviceLink } from '../orca/mobile'
 import { ORCA_DARK_THEME, OrcaTheme, orcaIconTint } from '../theme/OrcaTheme'
-import { OrcaButtonStyle } from '../theme/OrcaButtonStyle'
+import { OrcaButtonStyle, orcaButton } from '../theme/OrcaButtonStyle'
 
 @Component
 export struct OrcaMcp {
@@ -159,7 +160,7 @@ export struct OrcaMcp {
   private confirmRestart(): void {
     const count = this.restartable
     if (count <= 0) return
-    this.getUIContext().showAlertDialog({ message: `重启 ${count} 个使用旧配置的会话？`,
+    showOrcaAlertDialog(this.getUIContext(), { message: `重启 ${count} 个使用旧配置的会话？`,
       primaryButton: { value: '取消', action: () => {} }, secondaryButton: { value: '重启', action: () => { this.restart(count) } } })
   }
 
@@ -357,7 +358,7 @@ export struct OrcaMcp {
     const enabled = server.agentsOff.includes(item.id)
     const apply = (allowed: boolean): void => { this.change(() => session.agent(server.id, item.id, enabled, allowed)) }
     if (!enabled || item.enabled) { apply(false); return }
-    this.getUIContext().showAlertDialog({ message: `允许桌面 Orca 更新 ${item.title} 的 MCP 设置？`,
+    showOrcaAlertDialog(this.getUIContext(), { message: `允许桌面 Orca 更新 ${item.title} 的 MCP 设置？`,
       primaryButton: { value: '取消', action: () => {} }, secondaryButton: { value: '允许', action: () => apply(true) } })
   }
 
@@ -385,14 +386,14 @@ export struct OrcaMcp {
       this.row(server.name, this.serverStatus(server), undefined, () => {})
       if (server.signIn && !server.plugin) {
         if (server.signIn === 'signed-in') {
-          Button('退出登录').enabled(!this.busy).onClick(() => {
-            this.getUIContext().showAlertDialog({ message: `退出「${server.name}」的登录？`,
+          Button('退出登录').attributeModifier(orcaButton()).enabled(!this.busy).onClick(() => {
+            showOrcaAlertDialog(this.getUIContext(), { message: `退出「${server.name}」的登录？`,
               primaryButton: { value: '取消', action: () => {} }, secondaryButton: { value: '退出', action: () => {
                 const session = this.session
                 if (session) this.change(() => session.signOut(server.id))
               } } })
           })
-        } else Button(server.signIn === 'lost' ? '重新登录' : '登录').enabled(!this.busy).onClick(() => this.startLogin())
+        } else Button(server.signIn === 'lost' ? '重新登录' : '登录').attributeModifier(orcaButton()).enabled(!this.busy).onClick(() => this.startLogin())
       }
       if (this.details.length) {
         Text('配置项').fontSize(13).fontColor(this.theme.textSecondary).width('100%')
@@ -425,8 +426,8 @@ export struct OrcaMcp {
           })
         }.width('100%').padding(14).backgroundColor(this.theme.bgPanel)
       }
-      if (!server.plugin) Button('移除服务').fontColor(this.theme.statusRed).enabled(!this.busy).onClick(() => {
-        this.getUIContext().showAlertDialog({ title: `移除 MCP 服务「${server.name}」？`, message: '正在使用此服务的会话可能失去访问。已保存的配置或登录也可能被移除。',
+      if (!server.plugin) Button('移除服务').attributeModifier(orcaButton('danger')).fontColor(this.theme.statusRed).enabled(!this.busy).onClick(() => {
+        showOrcaAlertDialog(this.getUIContext(), { title: `移除 MCP 服务「${server.name}」？`, message: '正在使用此服务的会话可能失去访问。已保存的配置或登录也可能被移除。',
           primaryButton: { value: '取消', action: () => {} }, secondaryButton: { value: '移除', action: () => { this.remove(server) } } })
       })
     }.width('100%')
@@ -468,7 +469,7 @@ export struct OrcaMcp {
         TextInput({ text: this.appToken, placeholder: '访问令牌' }).type(InputType.Password).enabled(!this.busy)
           .fontColor(this.theme.textPrimary).backgroundColor(this.theme.bgPanel).onChange((value: string) => this.appToken = value)
       }
-      Button('添加').enabled(!this.busy && (!app.header || !!this.appToken.trim())).onClick(() => this.addApp(app))
+      Button('添加').attributeModifier(orcaButton()).enabled(!this.busy && (!app.header || !!this.appToken.trim())).onClick(() => this.addApp(app))
     }.width('100%')
   }
 
@@ -485,14 +486,14 @@ export struct OrcaMcp {
         .backgroundColor(this.theme.bgPanel).onChange((value: string) => this.headerKey = value)
       TextInput({ text: this.headerValue, placeholder: '请求头值' }).type(InputType.Password).fontColor(this.theme.textPrimary)
         .backgroundColor(this.theme.bgPanel).onChange((value: string) => this.headerValue = value)
-      Button('保存请求头').enabled(!!this.headerKey.trim() && !!this.headerValue.trim()).onClick(() => {
+      Button('保存请求头').attributeModifier(orcaButton()).enabled(!!this.headerKey.trim() && !!this.headerValue.trim()).onClick(() => {
         const key = this.headerKey.trim()
         const header: McpHeader = { key: key, value: this.headerValue }
         this.headers = [...this.headers.filter((row: McpHeader) => row.key.toLowerCase() !== key.toLowerCase()), header]
         this.headerKey = ''
         this.headerValue = ''
       })
-      Button('完成').onClick(() => this.back())
+      Button('完成').attributeModifier(orcaButton('primary')).onClick(() => this.back())
     }.width('100%')
   }
 
@@ -510,7 +511,7 @@ export struct OrcaMcp {
       ForEach(this.preview, (item: DesktopItem) => {
         this.row(item.title, item.detail, undefined, () => {})
       }, (item: DesktopItem) => item.id)
-      Button(this.preview.length ? '添加' : '预览').enabled(!this.busy && !!this.source.trim()).onClick(() => {
+      Button(this.preview.length ? '添加' : '预览').attributeModifier(orcaButton()).enabled(!this.busy && !!this.source.trim()).onClick(() => {
         if (this.preview.length) this.add()
         else this.checkSource()
       })
@@ -523,9 +524,9 @@ export struct OrcaMcp {
       Text(row.title).fontSize(16).fontColor(this.theme.textPrimary).width('100%')
       if (row.agents.length) Text(row.agents.join('、')).fontSize(13).fontColor(this.theme.textSecondary).width('100%')
       Row({ space: 8 }) {
-        Button('复制到 Orca').fontSize(13).enabled(!this.busy).onClick(() => this.importServer(row, false))
-        if (row.movable) Button('移到 Orca').fontSize(13).enabled(!this.busy).onClick(() => {
-          this.getUIContext().showAlertDialog({ title: `移动「${row.title}」？`,
+        Button('复制到 Orca').attributeModifier(orcaButton()).fontSize(13).enabled(!this.busy).onClick(() => this.importServer(row, false))
+        if (row.movable) Button('移到 Orca').attributeModifier(orcaButton()).fontSize(13).enabled(!this.busy).onClick(() => {
+          showOrcaAlertDialog(this.getUIContext(), { title: `移动「${row.title}」？`,
             message: `桌面 Orca 将从 ${row.agents.join('、')} 的设置中移除此条目并保留备份。`,
             primaryButton: { value: '取消', action: () => {} },
             secondaryButton: { value: '移动', action: () => { this.importServer(row, true) } } })
@@ -544,19 +545,19 @@ export struct OrcaMcp {
         LoadingProgress().width(24).height(24).color(this.theme.textSecondary)
       }
       if (this.login?.state === 'waiting') {
-        Button('重新打开登录页面').onClick(() => {
+        Button('重新打开登录页面').attributeModifier(orcaButton()).onClick(() => {
           const url = this.login?.url
           if (url) this.openLoginLink(url)
         })
         TextInput({ text: this.loginAddress, placeholder: '粘贴跳转后的地址' }).type(InputType.URL)
           .fontColor(this.theme.textPrimary).backgroundColor(this.theme.sheetGroup).enabled(!this.loginBusy)
           .onChange((value: string) => { this.loginAddress = value })
-        Button('完成').enabled(!this.loginBusy && !!this.loginAddress.trim()).onClick(() => this.finishLogin())
+        Button('完成').attributeModifier(orcaButton('primary')).enabled(!this.loginBusy && !!this.loginAddress.trim()).onClick(() => this.finishLogin())
       }
       if (this.login?.message) Text(this.login?.message).fontSize(14).fontColor(this.theme.textSecondary).width('100%')
       if (this.loginError) Text(this.loginError).fontSize(14).fontColor(this.theme.statusRed).width('100%')
-      if (this.login?.state === 'failed') Button('重试').onClick(() => this.startLogin())
-      Button('取消').onClick(() => this.closeLogin())
+      if (this.login?.state === 'failed') Button('重试').attributeModifier(orcaButton()).onClick(() => this.startLogin())
+      Button('取消').attributeModifier(orcaButton()).onClick(() => this.closeLogin())
     }.width('100%')
   }
 

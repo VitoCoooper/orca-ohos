@@ -1,3 +1,4 @@
+import { orcaButton } from '../theme/OrcaButtonStyle'
 import { pasteboard } from '@kit.BasicServicesKit'
 import { GitCommitDetail, GitCommitFile, GitHistoryRow, GitHistorySession } from '../orca/mobile'
 import { ORCA_DARK_THEME, OrcaTheme, orcaIconTint } from '../theme/OrcaTheme'
@@ -104,7 +105,7 @@ export struct OrcaGitHistory {
           }.width('100%').padding(14).backgroundColor(this.theme.bgPanel).onClick(() => this.open(row))
         }
       }, (row: GitHistoryRow) => row.id)
-      if (this.more) ListItem() { Button('加载更多').enabled(!this.busy).onClick(() => this.load(true)).margin(8) }
+      if (this.more) ListItem() { Button('加载更多').attributeModifier(orcaButton()).enabled(!this.busy).onClick(() => this.load(true)).margin(8) }
       if (!this.busy && !this.error && !this.rows.length) ListItem() {
         Text('暂无提交').fontSize(15).fontColor(this.theme.textSecondary).padding(16)
       }
@@ -123,8 +124,8 @@ export struct OrcaGitHistory {
           Text(commit.message).fontSize(14).fontColor(this.theme.textPrimary).copyOption(CopyOptions.LocalDevice).width('100%')
         }
         Row({ space: 8 }) {
-          Button('复制 SHA').fontSize(13).onClick(() => this.copySha())
-          if (this.detail?.url) Button('在浏览器打开').fontSize(13).onClick(() => { if (this.detail?.url) this.onLink(this.detail.url) })
+          Button('复制 SHA').attributeModifier(orcaButton()).fontSize(13).onClick(() => this.copySha())
+          if (this.detail?.url) Button('在浏览器打开').attributeModifier(orcaButton()).fontSize(13).onClick(() => { if (this.detail?.url) this.onLink(this.detail.url) })
         }.width('100%')
         if (this.detail) {
           Text(`改动文件 · ${this.detail.files.length}`).fontSize(14).fontColor(this.theme.textSecondary).width('100%')
@@ -156,7 +157,7 @@ export struct OrcaGitHistory {
       if (this.error) {
         Row({ space: 8 }) {
           Text(this.error).fontSize(13).fontColor(this.theme.statusRed).layoutWeight(1)
-          Button('重试').fontSize(13).onClick(() => {
+          Button('重试').attributeModifier(orcaButton()).fontSize(13).onClick(() => {
             if (this.file) this.openFile(this.file)
             else if (this.commit) this.open(this.commit)
             else this.load(false)

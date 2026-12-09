@@ -1,3 +1,4 @@
+import { showOrcaAlertDialog } from '../theme/OrcaAlertDialog'
 import { LengthMetrics } from '@kit.ArkUI'
 import { AccountCard, AccountSection, AccountsSession, AccountsView, DesktopConnection, HomeUsageMeter } from '../orca/mobile'
 import { OrcaTheme, ORCA_DARK_THEME, orcaIconTint } from '../theme/OrcaTheme'
@@ -55,7 +56,7 @@ export struct OrcaAccounts {
     if (!session || !view?.resetCount || this.busy) return
     try { session.prepareReset() }
     catch (error) { this.notice = (error as Error).message; return }
-    this.getUIContext().showAlertDialog({ title: '使用一次 Codex 额度重置？',
+    showOrcaAlertDialog(this.getUIContext(), { title: '使用一次 Codex 额度重置？',
       message: `将为「${view.resetLabel}」消耗一次重置机会，并立即重置符合条件的额度。`,
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '重置', action: () => { this.consume(session) } } })

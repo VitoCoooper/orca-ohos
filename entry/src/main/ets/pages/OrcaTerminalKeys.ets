@@ -1,3 +1,4 @@
+import { orcaButton } from '../theme/OrcaButtonStyle'
 import { TerminalKey, TerminalSpecialKey, terminalSpecialKeys } from '../orca/mobile'
 import { OrcaTheme, ORCA_DARK_THEME } from '../theme/OrcaTheme'
 
@@ -53,11 +54,11 @@ export struct OrcaTerminalKeys {
   private keyRow(key: TerminalKey) {
     Row({ space: 6 }) {
       Text(key.label).fontSize(15).fontColor(this.theme.textPrimary).layoutWeight(1).maxLines(2)
-      Button('↑').fontSize(14).height(32).enabled(!this.busy).accessibilityText(`${key.label}上移`)
+      Button('↑').attributeModifier(orcaButton()).fontSize(14).height(32).enabled(!this.busy).accessibilityText(`${key.label}上移`)
         .onClick(() => this.write({ action: 'move', id: key.id, direction: -1 }))
-      Button('↓').fontSize(14).height(32).enabled(!this.busy).accessibilityText(`${key.label}下移`)
+      Button('↓').attributeModifier(orcaButton()).fontSize(14).height(32).enabled(!this.busy).accessibilityText(`${key.label}下移`)
         .onClick(() => this.write({ action: 'move', id: key.id, direction: 1 }))
-      if (key.custom) Button('删除').fontSize(12).height(32).enabled(!this.busy)
+      if (key.custom) Button('删除').attributeModifier(orcaButton('danger')).fontSize(12).height(32).enabled(!this.busy)
         .accessibilityText(`删除${key.label}`).onClick(() => this.write({ action: 'remove', id: key.id }))
       Toggle({ type: ToggleType.Switch, isOn: key.visible }).enabled(!this.busy)
         .accessibilityText(`显示${key.label}`).onChange((value: boolean) => {
@@ -70,8 +71,8 @@ export struct OrcaTerminalKeys {
   private editor() {
     Column({ space: 12 }) {
       Row({ space: 8 }) {
-        Button('按键组合').enabled(!this.busy).onClick(() => { this.mode = 'combo' })
-        Button('发送文本').enabled(!this.busy).onClick(() => { this.mode = 'text' })
+        Button('按键组合').attributeModifier(orcaButton()).enabled(!this.busy).onClick(() => { this.mode = 'combo' })
+        Button('发送文本').attributeModifier(orcaButton()).enabled(!this.busy).onClick(() => { this.mode = 'text' })
       }.width('100%')
       if (this.mode === 'combo') {
         Select([{ value: '字母、数字或符号' }, ...terminalSpecialKeys.map((key: TerminalSpecialKey): SelectOption => ({ value: key.label }))])
@@ -101,7 +102,7 @@ export struct OrcaTerminalKeys {
         }.width('100%')
       }
       Row({ space: 8 }) {
-        Button('取消').enabled(!this.busy).onClick(() => { this.adding = false })
+        Button('取消').attributeModifier(orcaButton()).enabled(!this.busy).onClick(() => { this.adding = false })
         Button('添加').enabled(!this.busy && (this.mode === 'combo' ? !!(this.special || this.keyText) : !!this.text.trim()))
           .onClick(() => this.write({ action: 'add', mode: this.mode, key: this.special || this.keyText,
             modifiers: this.modifiers, label: this.label, text: this.text, enter: this.enter }))
@@ -120,7 +121,7 @@ export struct OrcaTerminalKeys {
           .onChange((enabled: boolean) => this.write({ action: 'smartRail', visible: enabled }))
       }.width('100%').padding(12).backgroundColor(this.theme.sheetGroup).borderRadius(16)
       if (this.adding) this.editor()
-      else Button('添加快捷键').enabled(!this.busy).onClick(() => this.begin())
+      else Button('添加快捷键').attributeModifier(orcaButton()).enabled(!this.busy).onClick(() => this.begin())
       ForEach([false, true], (custom: boolean) => {
         Text(custom ? '自定义' : '内置按键').width('100%').fontSize(13).fontColor(this.theme.textSecondary).padding({ left: 12 })
         Column() {

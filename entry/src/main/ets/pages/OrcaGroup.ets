@@ -1,7 +1,9 @@
+import { orcaButton } from '../theme/OrcaButtonStyle'
 import { BotGroupMessage, BotGroupPrompt, BotGroupRemote, BotGroupSession, BotGroupSnapshot, BotGroupTurn, ChatAnswer, ChatAttachment, ChatImage, ChatPrompt, ChatRow, ChatTool, DesktopConnection, DesktopItem, insertGroupMention } from '../orca/mobile'
 import { OrcaChatImage } from './OrcaChatImage'
 import { OrcaChatPrompt } from './OrcaChatPrompt'
 import { OrcaMarkdown } from './OrcaMarkdown'
+import { showOrcaActionSheet } from '../theme/OrcaActionSheet'
 
 @Component
 export struct OrcaGroup {
@@ -131,7 +133,7 @@ export struct OrcaGroup {
   }
 
   private choosePrompt(): void {
-    this.getUIContext().showActionSheet({ title: '待处理请求', message: '', sheets: this.prompts.map((row): SheetInfo => ({
+    showOrcaActionSheet(this.getUIContext(), { title: '待处理请求', message: '', sheets: this.prompts.map((row): SheetInfo => ({
       title: row.name, action: () => { if (this.prompts.some((prompt) => prompt.sessionId === row.sessionId)) this.promptMember = row.sessionId }
     })) })
   }
@@ -225,7 +227,7 @@ export struct OrcaGroup {
   }
 
   private openLink(url: string): void {
-    this.getUIContext().showActionSheet({ title: '链接', message: url, sheets: [
+    showOrcaActionSheet(this.getUIContext(), { title: '链接', message: url, sheets: [
       { title: '打开链接', action: () => this.onLink(url) }
     ] })
   }
@@ -295,16 +297,16 @@ export struct OrcaGroup {
     Column({ space: 8 }) {
       Row({ space: 8 }) {
         Text(this.groupName || 'Bots 群聊').fontSize(18).fontColor(this.color).fontWeight(FontWeight.Medium).layoutWeight(1)
-        Button('新对话').fontSize(13).enabled(this.ready && !this.busy && !this.draft.trim() && !this.attachments.length).onClick(() => this.operate('new'))
-        Button('管理').fontSize(13).enabled(!this.busy && !this.draft.trim() && !this.attachments.length).onClick(this.onManage)
-        Button('停止').fontSize(13).enabled(this.ready && !this.busy).onClick(() => this.operate('stop'))
+        Button('新对话').attributeModifier(orcaButton()).fontSize(13).enabled(this.ready && !this.busy && !this.draft.trim() && !this.attachments.length).onClick(() => this.operate('new'))
+        Button('管理').attributeModifier(orcaButton()).fontSize(13).enabled(!this.busy && !this.draft.trim() && !this.attachments.length).onClick(this.onManage)
+        Button('停止').attributeModifier(orcaButton('danger')).fontSize(13).enabled(this.ready && !this.busy).onClick(() => this.operate('stop'))
       }.width('100%')
       if (this.threads.length) {
         Select([{ value: '群聊' }, ...this.threads.map((item): SelectOption => ({ value: item.title }))])
           .selected(this.threads.findIndex((item) => item.id === this.thread) + 1)
           .enabled(!this.busy && !this.draft.trim() && !this.attachments.length).onSelect((index: number) => this.chooseThread(index))
       }
-      if (this.hasOlder) Button('更早消息').height(32).fontSize(12).enabled(!this.busy).onClick(() => this.operate('older'))
+      if (this.hasOlder) Button('更早消息').attributeModifier(orcaButton()).height(32).fontSize(12).enabled(!this.busy).onClick(() => this.operate('older'))
       List({ scroller: this.scroller }) {
         ForEach(this.messages, (message: BotGroupMessage) => {
           ListItem() {
@@ -353,7 +355,7 @@ export struct OrcaGroup {
         Scroll() {
           Row({ space: 6 }) {
             ForEach(this.attachments, (image: ChatAttachment) => {
-              Button(`${image.name} ×`).fontSize(12).enabled(!this.busy).accessibilityText(`移除 ${image.name}`).onClick(() => {
+              Button(`${image.name} ×`).attributeModifier(orcaButton()).fontSize(12).enabled(!this.busy).accessibilityText(`移除 ${image.name}`).onClick(() => {
                 this.session?.remove(image.id)
                 this.attachments = this.attachments.filter((item) => item.id !== image.id)
               })
@@ -379,7 +381,7 @@ export struct OrcaGroup {
             this.caret = start === end ? end : 0
             this.refreshComposer()
           })
-        Button('发送').enabled(this.ready && !this.busy && (!!this.draft.trim() || this.attachments.length > 0)).onClick(() => this.operate('send'))
+        Button('发送').attributeModifier(orcaButton('primary')).enabled(this.ready && !this.busy && (!!this.draft.trim() || this.attachments.length > 0)).onClick(() => this.operate('send'))
       }.width('100%')
     }.width('100%').layoutWeight(1).padding(12)
   }

@@ -1,3 +1,4 @@
+import { orcaButton } from '../theme/OrcaButtonStyle'
 import { ChatChoice, ChatGoogleSetup, ChatGoogleStep, ChatSession } from '../orca/mobile'
 import { ORCA_DARK_THEME, OrcaTheme } from '../theme/OrcaTheme'
 
@@ -75,7 +76,7 @@ export struct OrcaGoogleSetupChoice {
   private progress(card: ChatGoogleSetup) {
     if (card.receipt) Text(card.receipt).fontSize(13).fontColor(this.theme.textSecondary)
     if (!this.expanded && (card.before ?? 0) > 0) {
-      Button(`已完成 ${card.before} 步`).onClick(() => { this.expanded = true })
+      Button(`已完成 ${card.before} 步`).attributeModifier(orcaButton()).onClick(() => { this.expanded = true })
     }
     ForEach(this.expanded ? (card.steps ?? []) : (card.steps ?? []).slice(card.before ?? 0,
       (card.steps?.length ?? 0) - (card.after ?? 0)), (step: ChatGoogleStep) => {
@@ -88,7 +89,7 @@ export struct OrcaGoogleSetupChoice {
       }.width('100%')
     }, (step: ChatGoogleStep) => `${step.id}:${step.status}:${step.detail}`)
     if (!this.expanded && (card.after ?? 0) > 0) {
-      Button(`还有 ${card.after} 步`).onClick(() => { this.expanded = true })
+      Button(`还有 ${card.after} 步`).attributeModifier(orcaButton()).onClick(() => { this.expanded = true })
     }
   }
 
@@ -113,12 +114,12 @@ export struct OrcaGoogleSetupChoice {
               .enabled(!this.busy).accessibilityText(choice.label).onClick(() => this.choose(choice))
           }, (choice: ChatChoice) => choice.id)
           if (this.kind === 'services') {
-            Button('继续').enabled(!this.busy && this.picked.length > 0).onClick(() => this.answer(this.picked))
+            Button('继续').attributeModifier(orcaButton('primary')).enabled(!this.busy && this.picked.length > 0).onClick(() => this.answer(this.picked))
           }
         } else {
           if (this.card.receipt && this.kind !== 'progress') Text(this.card.receipt).fontSize(13).fontColor(this.theme.textSecondary)
           if (this.card.canChange && this.card.receipt) {
-            Button('更改').enabled(!this.busy).onClick(() => { this.editing = true })
+            Button('更改').attributeModifier(orcaButton()).enabled(!this.busy).onClick(() => { this.editing = true })
           }
         }
       } else {

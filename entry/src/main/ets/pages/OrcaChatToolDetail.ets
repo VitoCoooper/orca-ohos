@@ -1,3 +1,4 @@
+import { orcaButton } from '../theme/OrcaButtonStyle'
 import { ChatSession, ChatTool, ChatToolOutput } from '../orca/mobile'
 import { ORCA_DARK_THEME, OrcaTheme } from '../theme/OrcaTheme'
 
@@ -43,7 +44,7 @@ export struct OrcaChatToolDetail {
           .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
       }
       if (!this.full && (this.tool.fullId || this.tool.preview !== this.tool.output)) {
-        Button(this.loading ? '正在读取…' : this.error ? '重试读取完整输出' : '显示完整输出')
+        Button(this.loading ? '正在读取…' : this.error ? '重试读取完整输出' : '显示完整输出').attributeModifier(orcaButton())
           .fontSize(12).height(30).enabled(!this.loading).onClick(() => this.showFull())
       }
       if (this.error || this.full?.note || this.tool.note) {

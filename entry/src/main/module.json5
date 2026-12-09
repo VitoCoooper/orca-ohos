@@ -3,7 +3,7 @@
     "name": "entry",
     "type": "entry",
     "mainElement": "EntryAbility",
-    "deviceTypes": ["phone", "tablet"],
+    "deviceTypes": ["phone", "tablet", "2in1"],
     "deliveryWithInstall": true,
     "installationFree": false,
     "pages": "$profile:main_pages",
@@ -22,6 +22,8 @@
       "startWindowIcon": "$media:app_icon",
       "startWindowBackground": "$color:window_background",
       "exported": true,
+      "minWindowWidth": 400,
+      "minWindowHeight": 560,
       "skills": [
         { "entities": ["entity.system.home"], "actions": ["ohos.want.action.home"] },
         { "entities": ["entity.system.browsable"], "actions": ["ohos.want.action.viewData"], "uris": [{ "scheme": "orca", "host": "pair" }] }

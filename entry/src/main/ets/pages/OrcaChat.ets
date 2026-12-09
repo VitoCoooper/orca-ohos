@@ -1,9 +1,11 @@
+import { showOrcaAlertDialog } from '../theme/OrcaAlertDialog'
 import pasteboard from '@ohos.pasteboard'
 import { ChatAccountUsage, ChatAnswer, ChatAttachment, ChatGoal, ChatImage, ChatMcpRow, ChatMcpView, ChatOption, ChatPrompt, ChatQueueEdit, ChatQueueImage, ChatRow, ChatSession, ChatSnapshot, ChatTool, TerminalTranscriptSession,
   botMentionDisplay, ChatBotMention, chatFileMention, ChatMail, ChatMailDestination, ChatQueuedMessage, ChatSelection, DesktopItem, draftAfterShownEdit,
   ChatFileTarget, draftOffset, HomeUsageMeter, insertChatFileMention, shownOffset } from '../orca/mobile'
 import { ORCA_DARK_THEME, OrcaTheme } from '../theme/OrcaTheme'
-import { OrcaButtonStyle } from '../theme/OrcaButtonStyle'
+import { showOrcaActionSheet } from '../theme/OrcaActionSheet'
+import { OrcaButtonStyle, orcaButton } from '../theme/OrcaButtonStyle'
 import { OrcaMarkdown } from './OrcaMarkdown'
 import { OrcaChatImage } from './OrcaChatImage'
 import { OrcaImagePreview } from './OrcaImagePreview'
@@ -315,7 +317,7 @@ export struct OrcaChat {
 
   private confirmQueueDelete(row: ChatQueuedMessage): void {
     const key = this.sessionKey
-    this.getUIContext().showAlertDialog({ title: '删除排队消息？', message: row.text || '图片消息',
+    showOrcaAlertDialog(this.getUIContext(), { title: '删除排队消息？', message: row.text || '图片消息',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '删除', action: () => { if (key === this.sessionKey) this.queueAction('delete', row.id) } } })
   }
@@ -365,10 +367,10 @@ export struct OrcaChat {
   }
 
   private chooseQueueImage(): void {
-    this.getUIContext().showActionSheet({ title: '添加图片', message: '', sheets: [
+    showOrcaActionSheet(this.getUIContext(), { title: '添加图片', message: '', sheets: [
       { title: '从相册选择', action: () => this.addQueueImage('library') },
       { title: '从文件选择', action: () => this.addQueueImage('files') }
-    ] })
+    ] }, this.theme)
   }
 
   private closeQueueEdit(): void {
@@ -984,7 +986,7 @@ export struct OrcaChat {
           }
           if (goal.clearable) this.inlineAction('清除', !this.sending, () => {
             const key = this.sessionKey
-            this.getUIContext().showAlertDialog({ message: '清除当前目标？',
+            showOrcaAlertDialog(this.getUIContext(), { message: '清除当前目标？',
               primaryButton: { value: '取消', action: () => {} },
               secondaryButton: { value: '清除', action: () => { if (key === this.sessionKey) this.updateGoal('clear') } } })
           })
@@ -1337,7 +1339,7 @@ export struct OrcaChat {
       }.width('100%')
       if (this.openTools.includes(row.id)) {
         if (mail.senders.length > 1) ForEach(mail.senders, (sender: DesktopItem, index: number) => {
-          Button(sender.detail ? `${sender.title} · ${sender.detail} ↗` : `${sender.title} ↗`)
+          Button(sender.detail ? `${sender.title} · ${sender.detail} ↗` : `${sender.title} ↗`).attributeModifier(orcaButton())
             .fontSize(12).enabled(this.snapshot?.canSend === true && sender.enabled !== false).onClick(() => this.openMailSender(row, index))
         }, (sender: DesktopItem) => sender.id)
         this.messageContent(row)
@@ -1345,11 +1347,11 @@ export struct OrcaChat {
       }
       if (mail.queueId && this.queueEditing !== mail.queueId) {
         Row({ space: 6 }) {
-          Button(this.snapshot?.working ? '转向' : '立即发送').fontSize(12).height(30)
+          Button(this.snapshot?.working ? '转向' : '立即发送').attributeModifier(orcaButton()).fontSize(12).height(30)
             .enabled(mail.canSend && !this.queueBusy && !this.sending && !this.queueEditing).onClick(() => this.queueAction('send', mail.queueId))
-          if (mail.canEdit) Button('编辑').fontSize(12).height(30).enabled(!this.queueBusy && !this.queueEditing)
+          if (mail.canEdit) Button('编辑').attributeModifier(orcaButton()).fontSize(12).height(30).enabled(!this.queueBusy && !this.queueEditing)
             .onClick(() => this.editQueue(this.mailQueue(row, mail)))
-          Button('删除').fontSize(12).height(30).enabled(!this.queueBusy && !this.queueEditing)
+          Button('删除').attributeModifier(orcaButton('danger')).fontSize(12).height(30).enabled(!this.queueBusy && !this.queueEditing)
             .onClick(() => this.confirmQueueDelete(this.mailQueue(row, mail)))
         }
       }
@@ -1363,7 +1365,7 @@ export struct OrcaChat {
         Text(event.title).fontSize(12).fontColor(this.theme.textMuted)
         this.messageContent(event)
         ForEach(event.mail?.senders ?? [], (sender: DesktopItem, index: number) => {
-          if (sender.enabled !== false) Button(`${sender.title} ↗`).fontSize(12)
+          if (sender.enabled !== false) Button(`${sender.title} ↗`).attributeModifier(orcaButton()).fontSize(12)
             .enabled(this.snapshot?.canSend === true).onClick(() => this.openMailSender(event, index))
         }, (sender: DesktopItem) => sender.id)
       }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 8, top: 4 })
@@ -1376,7 +1378,7 @@ export struct OrcaChat {
       if (row.title) Text(row.title).fontColor(this.theme.textMuted).fontSize(12).fontWeight(FontWeight.Medium)
       this.messageContent(row)
       if (row.mergedEvents?.length) {
-        Button(this.openTools.includes(row.id) ? '收起' : `展开 ${row.mergedEvents.length} 条记录`)
+        Button(this.openTools.includes(row.id) ? '收起' : `展开 ${row.mergedEvents.length} 条记录`).attributeModifier(orcaButton())
           .fontSize(12).height(28).onClick(() => this.toggleTool(row.id))
         if (this.openTools.includes(row.id)) this.earlierEvents(row)
       }
@@ -1401,7 +1403,7 @@ export struct OrcaChat {
       if (this.snapshot?.readError) {
         Row({ space: 8 }) {
           Text(this.snapshot.readError).fontColor(this.theme.statusRed).fontSize(13).layoutWeight(1)
-          Button('重试').fontSize(12).height(32).onClick(() => (this.chat ?? this.terminalChat)?.retryRead())
+          Button('重试').attributeModifier(orcaButton()).fontSize(12).height(32).onClick(() => (this.chat ?? this.terminalChat)?.retryRead())
         }.width('100%').padding({ left: 12, right: 12, top: 6 })
       }
       if (this.snapshot?.hasOlder) {
@@ -1502,7 +1504,7 @@ export struct OrcaChat {
                     OrcaChatImage({ item: image, color: this.theme.textPrimary, surface: this.theme.chatPanel,
                       thumbnailHeight: 64, readImage: (path: string) => this.chat?.readImage(path) ?? Promise.resolve(''),
                       actOnImage: (uri: string, operation: string, isCurrent: () => boolean) => this.chat?.actOnImage(uri, operation, isCurrent) ?? Promise.resolve(false) })
-                    if (this.canEditQueueImages) Button('移除').fontSize(12).height(28)
+                    if (this.canEditQueueImages) Button('移除').attributeModifier(orcaButton('danger')).fontSize(12).height(28)
                       .accessibilityText(`移除 ${image.label}`).enabled(!this.queueBusy).onClick(() => this.removeQueueImage(image))
                   }.width(100)
                 }, (image: ChatQueueImage) => image.id)

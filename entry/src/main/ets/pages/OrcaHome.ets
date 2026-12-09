@@ -1,10 +1,12 @@
-import { common } from '@kit.AbilityKit'
+import { showOrcaAlertDialog } from '../theme/OrcaAlertDialog'
+import { common, ConfigurationConstant } from '@kit.AbilityKit'
 import { window } from '@kit.ArkUI'
-import { BusinessError } from '@kit.BasicServicesKit'
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit'
 import { hilog } from '@kit.PerformanceAnalysisKit'
 import { scanBarcode, scanCore } from '@kit.ScanKit'
 import { launchIntents } from '../entryability/LaunchIntents'
 import { ORCA_DARK_THEME, OrcaTheme, orcaIconTint, resolveOrcaTheme } from '../theme/OrcaTheme'
+import { showOrcaActionSheet } from '../theme/OrcaActionSheet'
 import { OrcaHomeAgents } from './OrcaHomeAgents'
 import { OrcaHomeAutomations } from './OrcaHomeAutomations'
 import { OrcaHomeUsage } from './OrcaHomeUsage'
@@ -33,6 +35,7 @@ interface HomeBotSection {
 const LOG_DOMAIN = 0x0000
 const LOG_TAG = 'OrcaHome'
 const PAIRING_SUCCESS_HOLD_MS = 450
+const CONNECTION_BANNER_DELAY_MS = 1200
 const SCAN_CANCELLED = 1000500002
 
 @Entry
@@ -40,6 +43,8 @@ const SCAN_CANCELLED = 1000500002
 struct OrcaHome {
   @StorageProp('orcaForeground') @Watch('foregroundChanged') private foreground: boolean = true
   @StorageProp('orcaDark') @Watch('appearanceChanged') private systemDark: boolean = true
+  @StorageProp('orcaTitleRightInset') private titleRightInset: number = 0
+  @StorageProp('orcaTitleBarHeight') private titleBarHeight: number = 0
   @State private theme: OrcaTheme = ORCA_DARK_THEME
   @State private homeTab: string = 'feed'
   @State @Watch('updateHomeFeed') private panel: string = 'home'
@@ -81,6 +86,8 @@ struct OrcaHome {
   @State private backRequest: number = 0
   @State private connection: string = ''
   @State private connectionOutage: boolean = false
+  @State private showConnectionBanner: boolean = false
+  private bannerTimer: number = -1
   @State private link: string = ''
   @State private prefs?: MobileSettings = undefined
   @State private settingsSection: string = ''
@@ -140,7 +147,12 @@ struct OrcaHome {
 
   private syncTheme(): void {
     this.theme = resolveOrcaTheme(this.computeDark())
+    AppStorage.setOrCreate('orcaEffectiveDark', this.theme.dark)
     this.applySystemBars()
+  }
+
+  private topBarHeight(base: number): number {
+    return Math.max(base, this.titleBarHeight)
   }
 
   private applySystemBars(): void {
@@ -157,6 +169,17 @@ struct OrcaHome {
       }).catch(() => {})
     } catch {
       // System bar styling is best-effort and must never fail startup.
+    }
+    if (deviceInfo.deviceType === '2in1') {
+      try {
+        win.setDecorButtonStyle({
+          colorMode: this.computeDark()
+            ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+            : ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT
+        })
+      } catch {
+        // Decor button styling is best-effort on 2in1 devices.
+      }
     }
   }
 
@@ -273,9 +296,9 @@ struct OrcaHome {
   }
 
   private pickHomeHost(title: string, pick: (id: string) => void): void {
-    this.getUIContext().showActionSheet({ title, message: '', sheets: this.hosts.map((host): SheetInfo => ({
+    showOrcaActionSheet(this.getUIContext(), { title, message: '', sheets: this.hosts.map((host): SheetInfo => ({
       title: host.name, action: () => { pick(host.id) }
-    })) })
+    })) }, this.theme)
   }
 
   private hostIsLive(id?: string): boolean {
@@ -377,21 +400,28 @@ struct OrcaHome {
 
   private async scan(): Promise<void> {
     if (!this.ability || this.scanning || this.pairing) return
+    if (!canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) {
+      this.pairError = '当前设备不支持扫码，请粘贴配对码。'
+      this.pairPasted = false
+      return
+    }
     const epoch = ++this.pairEpoch
     this.scanning = true
     this.pairError = ''
     this.pairPasted = false
     this.message = ''
     try {
-      const result = await scanBarcode.startScanForResult(this.ability, { scanTypes: [scanCore.ScanType.QR_CODE] })
-      if (epoch !== this.pairEpoch || this.panel !== 'pair') return
-      this.setPairText(result.originalValue)
-      if (this.validCode) {
-        this.scanning = false
-        await this.confirmPairing(false)
-        return
+      if (canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) {
+        const result = await scanBarcode.startScanForResult(this.ability, { scanTypes: [scanCore.ScanType.QR_CODE] })
+        if (epoch !== this.pairEpoch || this.panel !== 'pair') return
+        this.setPairText(result.originalValue)
+        if (this.validCode) {
+          this.scanning = false
+          await this.confirmPairing(false)
+          return
+        }
+        this.pairError = '无效的 Orca 二维码'
       }
-      this.pairError = '无效的 Orca 二维码'
     } catch (error) {
       if (epoch === this.pairEpoch && this.panel === 'pair') {
         if ((error as BusinessError).code === SCAN_CANCELLED) this.leavePanel()
@@ -454,7 +484,7 @@ struct OrcaHome {
   }
 
   private showHostActions(host: PairedHost): void {
-    this.getUIContext().showActionSheet({
+    showOrcaActionSheet(this.getUIContext(), {
       title: host.name,
       message: this.endpointHostLabel(host.endpoint),
       sheets: [
@@ -465,7 +495,7 @@ struct OrcaHome {
           this.confirmRemoveHost(host)
         } }
       ]
-    })
+    }, this.theme)
   }
 
   private showHostDiagnostics(hostId: string): void {
@@ -475,7 +505,7 @@ struct OrcaHome {
   }
 
   private confirmRemoveHost(host: PairedHost): void {
-    this.getUIContext().showAlertDialog({
+    showOrcaAlertDialog(this.getUIContext(), {
       title: '移除电脑',
       message: `确定要移除「${host.name}」吗？之后可以随时重新配对。`,
       primaryButton: { value: '取消', action: () => {} },
@@ -505,8 +535,36 @@ struct OrcaHome {
     } catch { this.message = '无法移除配对，请重试。' }
   }
 
+  private clearBannerTimer(): void {
+    if (this.bannerTimer !== -1) {
+      clearTimeout(this.bannerTimer)
+      this.bannerTimer = -1
+    }
+  }
+
+  private syncConnectionBanner(): void {
+    if (this.isConnected() || !this.hostId) {
+      this.clearBannerTimer()
+      this.showConnectionBanner = false
+      return
+    }
+    if (this.connection === 'auth-failed' || this.connectionOutage) {
+      this.clearBannerTimer()
+      this.showConnectionBanner = true
+      return
+    }
+    if (this.showConnectionBanner || this.bannerTimer !== -1) return
+    this.bannerTimer = setTimeout(() => {
+      this.bannerTimer = -1
+      if (this.alive && this.hostId && !this.isConnected()) {
+        this.showConnectionBanner = true
+      }
+    }, CONNECTION_BANNER_DELAY_MS)
+  }
+
   private disposeWorkspace(): void {
     this.epoch += 1
+    this.clearBannerTimer()
     this.desktop?.dispose()
     this.desktop = undefined
     this.keepScreenOn(false)
@@ -515,6 +573,7 @@ struct OrcaHome {
     this.opening = false
     this.connection = ''
     this.connectionOutage = false
+    this.showConnectionBanner = false
     this.initialWorkspaceView = ''
   }
 
@@ -555,8 +614,10 @@ struct OrcaHome {
       const desktop = await openDesktop(context, hostId, {
         connection: (state: string, path: string, outage: boolean) => {
           if (current()) {
-            this.connection = state === 'connected' && path ? path : state
-            this.connectionOutage = outage
+            const next = state === 'connected' && path ? path : state
+            if (next !== this.connection) this.connection = next
+            if (outage !== this.connectionOutage) this.connectionOutage = outage
+            this.syncConnectionBanner()
           }
         },
         keepScreenOn: (value: boolean) => { if (current()) this.keepScreenOn(value) }
@@ -672,7 +733,8 @@ struct OrcaHome {
     if (host.credentialStatus === 'temporarily-unavailable') return '凭据暂时不可用'
     const info = this.homeFeed.find((row) => row.id === host.id)
     if (info && info.worktreeCount >= 0) {
-      return [`${info.worktreeCount} 个工作区`, `${info.activeCount} 个活跃`, info.machine].filter((part) => !!part).join(' · ')
+      const machine = info.machine && info.machine.trim() !== host.name.trim() ? info.machine : ''
+      return [`${info.worktreeCount} 个工作区`, `${info.activeCount} 个活跃`, machine].filter((part) => !!part).join(' · ')
     }
     if (this.hostId === host.id && this.isConnected()) {
       const path = this.connection === 'relay' ? 'Relay' : this.connection === 'tailscale' ? 'Tailscale' : '局域网'
@@ -756,8 +818,8 @@ struct OrcaHome {
       }
     }
     .width('100%')
-    .height(52)
-    .padding({ left: 8, right: 8 })
+    .height(this.topBarHeight(52))
+    .padding({ left: 8, right: 8 + this.titleRightInset })
     .backgroundColor(this.panel === 'edit' ? this.theme.groupedPage : this.theme.bgBase)
     .alignItems(VerticalAlign.Center)
   }
@@ -1111,9 +1173,9 @@ struct OrcaHome {
     if (hosts.length === 1) {
       this.openHost(hosts[0].id, undefined, false, 'workspace-new')
     } else if (hosts.length > 1) {
-      this.getUIContext().showActionSheet({ title: '选择电脑', message: '', sheets: hosts.map((host): SheetInfo => ({
+      showOrcaActionSheet(this.getUIContext(), { title: '选择电脑', message: '', sheets: hosts.map((host): SheetInfo => ({
         title: host.name, action: () => { this.openHost(host.id, undefined, false, 'workspace-new') }
-      })) })
+      })) }, this.theme)
     }
   }
 
@@ -1227,9 +1289,9 @@ struct OrcaHome {
     const hosts = this.hosts.filter((host) => this.homeBots.createHosts.includes(host.id))
     if (hosts.length === 1) this.openHost(hosts[0].id, undefined, false, 'bot-new')
     else if (hosts.length > 1) {
-      this.getUIContext().showActionSheet({ title: '选择电脑', message: '', sheets: hosts.map((host): SheetInfo => ({
+      showOrcaActionSheet(this.getUIContext(), { title: '选择电脑', message: '', sheets: hosts.map((host): SheetInfo => ({
         title: host.name, action: () => { this.openHost(host.id, undefined, false, 'bot-new') }
-      })) })
+      })) }, this.theme)
     }
   }
 
@@ -1247,7 +1309,7 @@ struct OrcaHome {
         if (this.homeBots.createHosts.length > 0) {
           this.iconButton($r('app.media.ic_plus'), '新建 Bot', () => this.newBotFromHome(), this.theme.textSecondary)
         }
-      }.width('100%').height(44).padding({ left: 20, right: 8 })
+      }.width('100%').height(this.topBarHeight(44)).padding({ left: 20, right: 8 + this.titleRightInset })
       if (!this.hosts.length) {
         this.centeredEmpty($r('app.media.ic_tab_bots'), '暂无 Bots', '配对一台电脑以查看它的 Bots。')
       } else {
@@ -1537,8 +1599,8 @@ struct OrcaHome {
         this.iconButton($r('app.media.ic_chevron_left'), '返回', () => this.onBackPress())
         Text(this.settingsTitle()).fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.theme.textPrimary)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).textAlign(TextAlign.Center).layoutWeight(1)
-        Blank().width(44)
-      }.width('100%').height(52).padding({ left: 8, right: 8 }).backgroundColor(this.theme.groupedPage)
+        if (this.titleRightInset <= 0) Blank().width(44)
+      }.width('100%').height(this.topBarHeight(52)).padding({ left: 8, right: 8 + this.titleRightInset }).backgroundColor(this.theme.groupedPage)
       OrcaSettings({
         settings: this.prefs,
         section: this.settingsSection,
@@ -1632,10 +1694,10 @@ struct OrcaHome {
             .onClick(() => this.openCatalogMenu())
             .bindMenu(this.catalogMenuOpen, this.catalogMenu(), { placement: Placement.BottomRight,
               onDisappear: () => this.catalogMenuOpen = false })
-        }.width('100%').height(52).padding({ left: 12, right: 12 })
+        }.width('100%').height(this.topBarHeight(52)).padding({ left: 12, right: 12 + this.titleRightInset })
       }
       if (this.desktop) {
-        if (!this.isConnected()) {
+        if (this.showConnectionBanner && !this.isConnected()) {
           Row({ space: 10 }) {
             Row()
               .width(8)

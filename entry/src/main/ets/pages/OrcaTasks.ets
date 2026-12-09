@@ -1,11 +1,13 @@
+import { showOrcaAlertDialog } from '../theme/OrcaAlertDialog'
 import { pasteboard } from '@kit.BasicServicesKit'
 import { CreatedWorkspace, DesktopConnection, DesktopItem, TaskComment, TaskDetail, TaskProjectsSession, TaskReview,
   TaskReviewJob, TaskRow, WorkspaceCreation, WorkspaceRepository } from '../orca/mobile'
 import { OrcaMarkdown } from './OrcaMarkdown'
 import { OrcaTaskProjects } from './OrcaTaskProjects'
 import { OrcaWorkspaceCreate } from './OrcaWorkspaceCreate'
-import { OrcaButtonStyle } from '../theme/OrcaButtonStyle'
+import { OrcaButtonStyle, orcaButton } from '../theme/OrcaButtonStyle'
 import { orcaIconTint } from '../theme/OrcaTheme'
+import { showOrcaActionSheet } from '../theme/OrcaActionSheet'
 
 interface TaskSection {
   id: string
@@ -176,7 +178,7 @@ export struct OrcaTasks {
       const changed = !!(this.titleDraft.trim() || this.bodyDraft.trim())
       if (changed && !this.uncertain) {
         const at = this.request
-        this.getUIContext().showAlertDialog({ message: '舍弃还没保存的改动？',
+        showOrcaAlertDialog(this.getUIContext(), { message: '舍弃还没保存的改动？',
           primaryButton: { value: '继续编辑', action: () => {} },
           secondaryButton: { value: '舍弃', action: () => { if (at === this.request) this.closeEditor() } } })
       } else this.closeEditor()
@@ -286,7 +288,7 @@ export struct OrcaTasks {
 
   private changeState(choice: DesktopItem): void {
     const at = this.request
-    this.getUIContext().showAlertDialog({ message: `将任务状态改为「${choice.title}」？`,
+    showOrcaAlertDialog(this.getUIContext(), { message: `将任务状态改为「${choice.title}」？`,
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '更改', action: () => { if (at === this.request) this.write('state', choice.id) } } })
   }
@@ -297,7 +299,7 @@ export struct OrcaTasks {
     const at = this.request
     if (!this.item || !method || !this.detail?.review?.canMerge) return
     this.mergeOpen = false
-    this.getUIContext().showAlertDialog({ title: '合并请求', message: `用「${label}」合并 ${this.taskNumber(this.item)}？`,
+    showOrcaAlertDialog(this.getUIContext(), { title: '合并请求', message: `用「${label}」合并 ${this.taskNumber(this.item)}？`,
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: label, action: () => { if (at === this.request) this.write('merge', method) } } })
   }
@@ -342,7 +344,7 @@ export struct OrcaTasks {
   private chooseStatus(): void {
     const at = this.request
     const choices = this.detail?.statusChoices ?? []
-    this.getUIContext().showActionSheet({ title: '更改状态', message: '选择任务状态', sheets: choices.map((choice: DesktopItem): SheetInfo => ({
+    showOrcaActionSheet(this.getUIContext(), { title: '更改状态', message: '选择任务状态', sheets: choices.map((choice: DesktopItem): SheetInfo => ({
       title: choice.title, action: () => { if (at === this.request) this.changeState(choice) }
     })) })
   }
@@ -350,11 +352,22 @@ export struct OrcaTasks {
   @Builder
   private mergeSheet() {
     Column({ space: 8 }) {
-      Text('合并方式').fontSize(18).fontColor(this.color)
-      Button('合并').width('100%').onClick(() => this.merge(0))
-      Button('压缩合并').width('100%').onClick(() => this.merge(1))
-      Button('变基合并').width('100%').onClick(() => this.merge(2))
-    }.width('100%').padding(16)
+      Row() {
+        Text('合并方式').fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.color).layoutWeight(1)
+        Button('取消', { type: ButtonType.Normal })
+          .attributeModifier(new OrcaButtonStyle(this.muted, Color.Transparent, 36, 14))
+          .onClick(() => this.mergeOpen = false)
+      }.width('100%')
+      Button('合并', { type: ButtonType.Normal }).width('100%')
+        .attributeModifier(new OrcaButtonStyle(this.color, this.surface, 44, 15))
+        .onClick(() => this.merge(0))
+      Button('压缩合并', { type: ButtonType.Normal }).width('100%')
+        .attributeModifier(new OrcaButtonStyle(this.color, this.surface, 44, 15))
+        .onClick(() => this.merge(1))
+      Button('变基合并', { type: ButtonType.Normal }).width('100%')
+        .attributeModifier(new OrcaButtonStyle(this.color, this.surface, 44, 15))
+        .onClick(() => this.merge(2))
+    }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 20 })
   }
 
   private checkLabel(state: string): string {
@@ -371,7 +384,7 @@ export struct OrcaTasks {
   reviewChecks(review: TaskReview) {
     Column() {
       Row() {
-        Button('返回').onClick(() => this.checksOpen = false)
+        Button('返回').attributeModifier(orcaButton()).onClick(() => this.checksOpen = false)
         Text('检查').fontSize(18).fontColor(this.color).padding(12)
       }.width('100%').padding({ left: 14 })
       List({ space: 6 }) {
@@ -420,7 +433,7 @@ export struct OrcaTasks {
             this.refresh()
           })
         if (this.linearTeams.length) {
-          Button(this.linearTeamIds.length ? `${this.linearTeamIds.length} 个团队` : '所有团队')
+          Button(this.linearTeamIds.length ? `${this.linearTeamIds.length} 个团队` : '所有团队').attributeModifier(orcaButton())
             .onClick(() => this.pickLinearTeams())
         }
       }.padding({ left: 14, right: 14, bottom: 8 }).width('100%')
@@ -455,7 +468,7 @@ export struct OrcaTasks {
         this.refresh()
       } })
     }
-    this.getUIContext().showActionSheet({ title: '选择团队', message: '', sheets: rows })
+    showOrcaActionSheet(this.getUIContext(), { title: '选择团队', message: '', sheets: rows })
   }
 
   @Builder
@@ -561,7 +574,7 @@ export struct OrcaTasks {
           }, (row: TaskRow) => row.id)
         }, (section: TaskSection) => section.id)
         if (this.hasMore) {
-          ListItem() { Button('加载更多').enabled(!this.loading).onClick(() => this.refresh(true)) }
+          ListItem() { Button('加载更多').attributeModifier(orcaButton()).enabled(!this.loading).onClick(() => this.refresh(true)) }
         }
       }.width('100%').layoutWeight(1).divider({ strokeWidth: 1, color: this.surface, startMargin: 14 })
     }
@@ -592,9 +605,9 @@ export struct OrcaTasks {
             .onChange((text: string) => this.bodyDraft = text)
         }
         Row({ space: 6 }) {
-          Button('返回').enabled(!this.writing).onClick(() => this.leaveItem())
-          if (this.uncertain) Button('刷新核对').onClick(() => this.verifyOutcome())
-          else Button('保存').enabled(!this.writing && !this.loading && this.titleDraft.trim().length > 0 &&
+          Button('返回').attributeModifier(orcaButton()).enabled(!this.writing).onClick(() => this.leaveItem())
+          if (this.uncertain) Button('刷新核对').attributeModifier(orcaButton()).onClick(() => this.verifyOutcome())
+          else Button('保存').attributeModifier(orcaButton('primary')).enabled(!this.writing && !this.loading && this.titleDraft.trim().length > 0 &&
             (this.editor !== 'new' || (this.source === 'linear' ? !!this.team : !!this.repos[this.createRepoIndex])))
             .onClick(() => this.write(this.editor, this.titleDraft))
         }.width('100%')
@@ -622,7 +635,7 @@ export struct OrcaTasks {
           if (this.detail.labels.length) Text(`标签 · ${this.detail.labels.join('、')}`).fontSize(13).fontColor(this.muted)
           if (this.detail.assignees.length) Text(`指派 · ${this.detail.assignees.join('、')}`).fontSize(13).fontColor(this.muted)
           if (item.provider === 'github' && this.detail.review && this.detail.review.jobs.length) {
-            Button(`检查 · ${this.checkLabel(this.detail.review.checkState)}`).onClick(() => this.checksOpen = true)
+            Button(`检查 · ${this.checkLabel(this.detail.review.checkState)}`).attributeModifier(orcaButton()).onClick(() => this.checksOpen = true)
           }
           if (this.detail.review?.notice) Text(this.detail.review.notice).fontSize(13).fontColor(this.muted)
           Text('描述').fontSize(16).fontColor(this.color).fontWeight(FontWeight.Medium)
@@ -631,10 +644,10 @@ export struct OrcaTasks {
           if (item.provider === 'linear') {
             Row() {
               Text('子任务').fontSize(16).fontColor(this.color).layoutWeight(1)
-              Button('新建').enabled(!this.loading && !this.writing && !this.uncertain).onClick(() => this.edit('subtask'))
+              Button('新建').attributeModifier(orcaButton()).enabled(!this.loading && !this.writing && !this.uncertain).onClick(() => this.edit('subtask'))
             }.width('100%')
             ForEach(this.detail.children ?? [], (child: DesktopItem) => {
-              Button(`${child.detail} · ${child.title}`).width('100%').enabled(!this.loading && !this.writing && !this.uncertain)
+              Button(`${child.detail} · ${child.title}`).attributeModifier(orcaButton()).width('100%').enabled(!this.loading && !this.writing && !this.uncertain)
                 .onClick(() => this.openChild(item, child.id))
             }, (child: DesktopItem) => child.id)
           }
@@ -654,11 +667,11 @@ export struct OrcaTasks {
               TextArea({ text: this.commentDraft, placeholder: '添加评论' }).layoutWeight(1).height(76)
                 .fontColor(this.color).backgroundColor(this.surface).enabled(!this.writing && !this.uncertain)
                 .onChange((value: string) => this.commentDraft = value)
-              Button('发送').enabled(!this.writing && !this.loading && !this.uncertain && !!this.commentDraft.trim())
+              Button('发送').attributeModifier(orcaButton('primary')).enabled(!this.writing && !this.loading && !this.uncertain && !!this.commentDraft.trim())
                 .onClick(() => this.write('comment', '', this.commentDraft))
             }.width('100%')
           }
-        } else if (!this.loading) Button('重试详情').onClick(() => this.openItem(item, true))
+        } else if (!this.loading) Button('重试详情').attributeModifier(orcaButton()).onClick(() => this.openItem(item, true))
       }.width('100%').alignItems(HorizontalAlign.Start).padding(14)
     }.width('100%').layoutWeight(1).align(Alignment.TopStart)
     if (this.detail && (item.provider === 'jira' || this.detail.canWrite)) {
@@ -689,6 +702,10 @@ export struct OrcaTasks {
         if (this.loading || this.writing) LoadingProgress().width(28).height(28).margin(8)
         if (this.notice) Text(this.notice).width('100%').padding(12).fontColor(this.muted)
       }
-    }.width('100%').layoutWeight(1).bindSheet($$this.mergeOpen, this.mergeSheet(), { height: SheetSize.FIT_CONTENT })
+    }.width('100%').layoutWeight(1).bindSheet($$this.mergeOpen, this.mergeSheet(), {
+      height: SheetSize.FIT_CONTENT,
+      backgroundColor: this.surface,
+      showClose: false
+    })
   }
 }

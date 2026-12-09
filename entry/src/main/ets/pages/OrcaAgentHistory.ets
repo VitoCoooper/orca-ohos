@@ -1,8 +1,10 @@
+import { orcaButton } from '../theme/OrcaButtonStyle'
 import {
   AgentHistoryDestination, AgentHistoryHandoff, AgentHistoryHandoffResult, AgentHistoryRow,
   AgentHistoryScanIssue, AgentHistorySection, AgentHistorySession, DesktopItem
 } from '../orca/mobile'
 import { ORCA_DARK_THEME, OrcaTheme } from '../theme/OrcaTheme'
+import { showOrcaActionSheet } from '../theme/OrcaActionSheet'
 import { pasteboard } from '@kit.BasicServicesKit'
 
 @Component
@@ -207,9 +209,9 @@ export struct OrcaAgentHistory {
       })
       .gesture(LongPressGesture({ duration: 400 }).onAction(() => {
         if (this.resuming || this.pickingHandoff) return
-        this.getUIContext().showActionSheet({ title: row.title, message: row.lastMessage,
+        showOrcaActionSheet(this.getUIContext(), { title: row.title, message: row.lastMessage,
           sheets: [{ title: '恢复', action: () => { this.resume(row) } },
-            { title: '交接给 Agent', action: () => { this.prepareHandoff(row) } }] })
+            { title: '交接给 Agent', action: () => { this.prepareHandoff(row) } }] }, this.theme)
       }))
   }
 
@@ -287,12 +289,12 @@ export struct OrcaAgentHistory {
       Text(title).fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.theme.textPrimary)
       if (detail) Text(detail).fontSize(13).fontColor(this.theme.textSecondary).textAlign(TextAlign.Center)
       if (this.state === 'loading') LoadingProgress().width(24).height(24)
-      if (this.state === 'error' || this.state === 'offline') Button('重试').onClick(() => {
+      if (this.state === 'error' || this.state === 'offline') Button('重试').attributeModifier(orcaButton()).onClick(() => {
         if (!this.connected) this.onReconnect()
         else this.load(false)
       })
-      if (this.state === 'ready' && this.query.trim()) Button('清除搜索').onClick(() => { this.query = ''; this.syncSections() })
-      else if (this.state === 'ready' && this.excluded.length > 0) Button('显示所有 Agent').onClick(() => {
+      if (this.state === 'ready' && this.query.trim()) Button('清除搜索').attributeModifier(orcaButton()).onClick(() => { this.query = ''; this.syncSections() })
+      else if (this.state === 'ready' && this.excluded.length > 0) Button('显示所有 Agent').attributeModifier(orcaButton()).onClick(() => {
         this.excluded = []; this.syncSections()
       })
     }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding(24)
@@ -330,8 +332,8 @@ export struct OrcaAgentHistory {
                 .copyOption(CopyOptions.LocalDevice).width('100%').fontSize(12).fontColor(this.theme.textSecondary)
             }
             Row({ space: 8 }) {
-              if (this.handoffResult.unsentPrompt) Button('复制上下文').onClick(() => this.copyHandoffPrompt())
-              Button('打开 Agent').enabled(this.connected).onClick(() => {
+              if (this.handoffResult.unsentPrompt) Button('复制上下文').attributeModifier(orcaButton()).onClick(() => this.copyHandoffPrompt())
+              Button('打开 Agent').attributeModifier(orcaButton()).enabled(this.connected).onClick(() => {
                 if (this.handoffResult) this.onOpen(this.handoffResult.target)
               })
               Button('关闭').onClick(() => { this.handoffResult = undefined })
@@ -344,7 +346,7 @@ export struct OrcaAgentHistory {
         } else if (this.skipped.length > 0) {
           Row({ space: 8 }) {
             Text(`已跳过 ${this.skipped.length} 份会话记录`).fontSize(12).fontColor(this.theme.textSecondary).layoutWeight(1)
-            Button(this.showSkipped ? '隐藏详情' : '显示详情').fontSize(12).onClick(() => { this.showSkipped = !this.showSkipped })
+            Button(this.showSkipped ? '隐藏详情' : '显示详情').attributeModifier(orcaButton()).fontSize(12).onClick(() => { this.showSkipped = !this.showSkipped })
           }.width('100%').padding(8)
           if (this.showSkipped) {
             Scroll() {

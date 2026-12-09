@@ -1,3 +1,4 @@
+import { showOrcaAlertDialog } from '../theme/OrcaAlertDialog'
 import { AutomationConsent, AutomationDraft, AutomationEditor, AutomationSession, AutomationSetup, DesktopItem } from '../orca/mobile'
 import { OrcaButtonStyle } from '../theme/OrcaButtonStyle'
 
@@ -184,7 +185,7 @@ export struct OrcaAutomations {
     const epoch = this.epoch
     const host = this.host
     const label = remove ? '移除' : '运行'
-    this.getUIContext().showAlertDialog({ message: `${label}「${item.title}」？`,
+    showOrcaAlertDialog(this.getUIContext(), { message: `${label}「${item.title}」？`,
       primaryButton: { value: '取消', action: () => {} }, secondaryButton: { value: label, action: () => {
         if (this.epoch !== epoch || this.busy) return
         this.busy = true
@@ -212,7 +213,7 @@ export struct OrcaAutomations {
     const draft = this.draft
     if (draft && !this.checkingCreate && this.editor?.changed(draft)) {
       const epoch = this.epoch
-      this.getUIContext().showAlertDialog({ message: '舍弃还没保存的改动？',
+      showOrcaAlertDialog(this.getUIContext(), { message: '舍弃还没保存的改动？',
         primaryButton: { value: '继续编辑', action: () => {} },
         secondaryButton: { value: '舍弃', action: () => { if (this.epoch === epoch) this.list(this.startCreating && this.hosts.length === 0) } } })
     } else this.list(this.startCreating && this.hosts.length === 0)

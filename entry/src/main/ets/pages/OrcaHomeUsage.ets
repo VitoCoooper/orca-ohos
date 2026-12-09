@@ -4,6 +4,8 @@ import { ORCA_DARK_THEME, OrcaTheme, orcaIconTint } from '../theme/OrcaTheme'
 
 @Component
 export struct OrcaHomeUsage {
+  @StorageProp('orcaTitleRightInset') private titleRightInset: number = 0
+  @StorageProp('orcaTitleBarHeight') private titleBarHeight: number = 0
   @Prop theme: OrcaTheme = ORCA_DARK_THEME
   @Prop host?: PairedHost = undefined
   @Prop canPick: boolean = false
@@ -159,7 +161,7 @@ export struct OrcaHomeUsage {
             .accessibilityText('刷新用量').enabled(this.view() !== undefined && this.view()?.state !== 'offline' && !this.view()?.refreshing)
             .onClick(() => { if (this.host) this.onRefresh(this.host.id) })
         }
-      }.width('100%').height(44).padding({ left: 20, right: 8 })
+      }.width('100%').height(Math.max(44, this.titleBarHeight)).padding({ left: 20, right: 8 + this.titleRightInset })
       Scroll() {
         Column({ space: 14 }) {
           if (this.host) {

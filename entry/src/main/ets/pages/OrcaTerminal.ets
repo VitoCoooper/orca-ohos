@@ -1,3 +1,4 @@
+import { orcaButton } from '../theme/OrcaButtonStyle'
 import { AGENT_SMART_KEY_STEP_MS, createTerminalAccessoryRepeatController, TERMINAL_ACCESSORY_REPEAT_DELAY_MS, TerminalFrame,
   TerminalKey, TerminalPoint, TerminalRun, TerminalSelection, TerminalSession, TerminalSmartKey, vibrate } from '../orca/mobile'
 import { AnimatorResult } from '@kit.ArkUI'
@@ -476,7 +477,7 @@ export struct OrcaTerminal {
       if (this.outputError) {
         Row({ space: 8 }) {
           Text(this.outputError).fontSize(12).fontColor('#EF7772').layoutWeight(1)
-          Button('重试').fontSize(12).height(32).onClick(() => this.terminal?.retryOutput())
+          Button('重试').attributeModifier(orcaButton()).fontSize(12).height(32).onClick(() => this.terminal?.retryOutput())
         }.width('100%').padding({ left: 10, right: 10 })
       }
       Divider().strokeWidth(0.5).color('#2A2D3D')

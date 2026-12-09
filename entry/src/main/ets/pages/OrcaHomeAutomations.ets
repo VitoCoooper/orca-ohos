@@ -1,8 +1,11 @@
+import { orcaButton } from '../theme/OrcaButtonStyle'
 import { DesktopItem, HomeAutomationRun, HomeAutomationSession, HomeAutomationsSnapshot, PairedHost } from '../orca/mobile'
 import { ORCA_DARK_THEME, OrcaTheme, orcaIconTint } from '../theme/OrcaTheme'
 
 @Component
 export struct OrcaHomeAutomations {
+  @StorageProp('orcaTitleRightInset') private titleRightInset: number = 0
+  @StorageProp('orcaTitleBarHeight') private titleBarHeight: number = 0
   @Prop theme: OrcaTheme = ORCA_DARK_THEME
   @Prop @Watch('hostChanged') host?: PairedHost = undefined
   @Prop canPick: boolean = false
@@ -158,7 +161,7 @@ export struct OrcaHomeAutomations {
     Column() {
       Row() {
         Text('自动化').fontSize(22).fontWeight(FontWeight.Bold).fontColor(this.theme.textPrimary)
-      }.width('100%').height(44).padding({ left: 20, right: 8 })
+      }.width('100%').height(Math.max(44, this.titleBarHeight)).padding({ left: 20, right: 8 + this.titleRightInset })
       Stack({ alignContent: Alignment.BottomEnd }) {
         Scroll() {
           Column({ space: 14 }) {
@@ -174,7 +177,7 @@ export struct OrcaHomeAutomations {
             else if (!this.connected) this.empty('安排智能体工作', `连接 ${this.host.name} 以查看和运行自动化。`)
             else if (this.error && !this.data) {
               this.empty('无法读取自动化', this.error)
-              Button('重试').onClick(() => this.load())
+              Button('重试').attributeModifier(orcaButton()).onClick(() => this.load())
             } else if (!this.data) {
               Column() { LoadingProgress().width(24).height(24).color(this.theme.textSecondary) }
                 .width('100%').padding({ top: 52, bottom: 52 }).accessibilityText('正在读取自动化')
