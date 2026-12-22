@@ -148,12 +148,12 @@ export struct OrcaHomeAgents {
   @Builder
   private row(row: HomeAgentRow) {
     Row({ space: 9 }) {
-      Circle().width(7).height(7).fill(this.dot(row))
+      Row().width(7).height(7).borderRadius(4).backgroundColor(this.dot(row))
       Column({ space: 3 }) {
         Row({ space: 5 }) {
           Text(`${row.forked ? '⑂ ' : ''}${row.title}`).fontSize(16).fontWeight(row.unread ? FontWeight.Medium : FontWeight.Regular)
             .fontColor(this.theme.textPrimary).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          if (row.unread) Circle().width(5).height(5).fill(this.theme.accentBlue)
+          if (row.unread) Row().width(5).height(5).borderRadius(3).backgroundColor(this.theme.accentBlue)
         }.width('100%')
         if (row.preview) Text(row.preview).fontSize(13).fontColor(this.theme.textSecondary).maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -245,11 +245,15 @@ export struct OrcaHomeAgents {
           if (this.hosts.length > 1) {
             Text('电脑').fontSize(13).fontColor(this.theme.textSecondary).padding({ left: 12 })
             Column() {
-              this.filterChoice('所有电脑', !this.filterHost, () => { this.filterHost = ''; this.update() })
+              Row() {
+                Text('所有电脑').fontSize(15).fontColor(this.theme.textPrimary).layoutWeight(1)
+                if (!this.filterHost) SymbolGlyph($r('sys.symbol.checkmark')).fontSize(16).fontColor([this.theme.accentBlue])
+              }.width('100%').height(48).padding({ left: 16, right: 16 }).accessibilitySelected(!this.filterHost)
+                .onClick(() => { this.filterHost = ''; this.update() })
               ForEach(this.hosts, (host: PairedHost) => {
                 Divider().strokeWidth(0.5).color(this.theme.borderSubtle).margin({ left: 16 })
                 this.filterChoice(host.name, host.id === this.filterHost, () => { this.filterHost = host.id; this.update() })
-              }, (host: PairedHost) => host.id)
+              }, (host: PairedHost) => `${host.id}:${host.id === this.filterHost}`)
             }.width('100%').backgroundColor(this.theme.sheetGroup).borderRadius(14).clip(true)
           }
           Text('分组方式').fontSize(13).fontColor(this.theme.textSecondary).padding({ left: 12 })
@@ -259,7 +263,7 @@ export struct OrcaHomeAgents {
               if (index > 0) Divider().strokeWidth(0.5).color(this.theme.borderSubtle).margin({ left: 16 })
               this.filterChoice(group.label, group.value === this.view.groupBy,
                 () => this.setView(group.value, this.view.showWorkers, this.view.unreadOnly))
-            }, (group: AgentGrouping) => group.value)
+            }, (group: AgentGrouping) => `${group.value}:${group.value === this.view.groupBy}`)
           }.width('100%').backgroundColor(this.theme.sheetGroup).borderRadius(14).clip(true)
           Text('显示').fontSize(13).fontColor(this.theme.textSecondary).padding({ left: 12, top: 8 })
           Column() {
@@ -304,7 +308,7 @@ export struct OrcaHomeAgents {
         Button({ type: ButtonType.Circle }) {
           Stack({ alignContent: Alignment.TopEnd }) {
             SymbolGlyph($r('sys.symbol.adjustment')).fontSize(20).fontColor([this.theme.textPrimary])
-            if (this.filterCount() > 0) Circle().width(7).height(7).fill(this.theme.accentBlue)
+            if (this.filterCount() > 0) Row().width(7).height(7).borderRadius(4).backgroundColor(this.theme.accentBlue)
           }
         }.width(44).height(44).backgroundColor(this.theme.bgRaised).accessibilityText('筛选')
           .onClick(() => { this.showFilters = true })

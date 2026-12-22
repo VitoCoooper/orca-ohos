@@ -25,7 +25,7 @@ class OrcaActionSheetParams {
 
 function isDestructiveTitle(title: string | Resource): boolean {
   if (typeof title !== 'string') return false
-  return title.startsWith('移除') || title.startsWith('删除') || title.startsWith('断开') || title.startsWith('清空')
+  return title.startsWith('移除') || title.startsWith('删除') || title.startsWith('断开') || title.startsWith('清空') || title.startsWith('Force Push')
 }
 
 @Builder

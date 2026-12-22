@@ -5,9 +5,9 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-const version = '1.4.281'
-const revision = '6d1c1d05c733b7ba27685e586c5b0e9927803654'
-const digest = 'd5fe533f1abe5c7fb011caeba1dd11033760573c18446f69c838bd8f7f304743'
+const version = '1.4.318'
+const revision = 'a00f02cf34e7c0a87f1383e17332879d9230829b'
+const digest = '253d1c8aee8b73a0289dd38a909d72454dd8c89c8b0c1d86b72aa486c412093f'
 const cache = join(root, '.upstream')
 const source = join(cache, revision)
 const dependencies = join(source, 'mobile/node_modules')
@@ -57,7 +57,8 @@ const shimModules = {
   'expo-secure-store': 'storage.js',
   '@react-native-async-storage/async-storage': 'storage.js',
   'expo-network': 'network.js',
-  'expo-constants': 'constants.js'
+  'expo-constants': 'constants.js',
+  'expo-localization': 'localization.js'
 }
 const bundled = await build({
   absWorkingDir: root,
@@ -80,6 +81,10 @@ const bundled = await build({
   plugins: [{
     name: 'orca-harmony',
     setup(build) {
+      build.onResolve({ filter: /^\.\/locales-compressed\/.*\.generated$/ }, (args) =>
+        ({ path: args.path, namespace: 'orca-empty-locale' }))
+      build.onLoad({ filter: /.*/, namespace: 'orca-empty-locale' }, () =>
+        ({ contents: 'export default ""', loader: 'js' }))
       build.onResolve({ filter: /^orca-upstream\// }, (args) =>
         build.resolve(resolve(source, args.path.slice('orca-upstream/'.length)), { kind: args.kind, resolveDir: source }))
       build.onResolve({ filter: /^(react-native|expo-[\w-]+|@react-native-async-storage\/async-storage)$/ },

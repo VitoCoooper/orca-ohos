@@ -2,7 +2,12 @@ import { quickCommandsRead, quickCommandsWrite } from 'orca-upstream/mobile/src/
 import { buildMobileQuickCommandLaunch, getQuickCommandAgentLabel } from 'orca-upstream/mobile/src/terminal/quick-commands/quick-commands'
 import { draftToQuickCommand } from 'orca-upstream/mobile/src/terminal/quick-commands/quick-command-draft'
 import { getTerminalQuickCommandAction, getTerminalQuickCommandBody, getTerminalQuickCommandScope,
-  parseNormalizedTerminalQuickCommands, supportsTerminalAgentQuickCommand, terminalQuickCommandMatchesRepo } from 'orca-upstream/src/shared/terminal/quick-commands/terminal-quick-commands'
+  parseNormalizedTerminalQuickCommands, supportsTerminalAgentQuickCommand } from 'orca-upstream/src/shared/terminal/quick-commands/terminal-quick-commands'
+
+function terminalQuickCommandMatchesRepo(command, repoId) {
+  const scope = getTerminalQuickCommandScope(command)
+  return scope.type === 'global' || (repoId !== null && scope.repoId === repoId)
+}
 import { requestMobileSessionTerminalCreate } from 'orca-upstream/mobile/src/terminal/session/creation/mobile-session-terminal-create-request'
 import { sessionTabCreateTerminal } from 'orca-upstream/mobile/src/session/tabs/mobile-session-tab-write-operations'
 import { buildTerminalSendParams } from 'orca-upstream/mobile/src/terminal/input-delivery/terminal-send-request'

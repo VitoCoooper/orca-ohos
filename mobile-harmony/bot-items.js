@@ -155,7 +155,7 @@ export function openBotItems(port, bot, executionHost, device, pairedHostId) {
     const waiting = botItemWaitEntryKey(item, entries)
     visibleImages.clear()
     return entries.flatMap((entry) => {
-      if (entry.key === waiting || entry.onAsk) return []
+      if (entry.key === waiting) return []
       if (entry.kind === 'worker') {
         const { link, phase } = entry
         return [{ id: entry.key, at: entry.at, images: [], quote: '', answers: [],

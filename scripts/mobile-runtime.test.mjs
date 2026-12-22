@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { runInNewContext, runInThisContext } from 'node:vm'
-import { buildSync, transformSync } from 'esbuild'
+import { build, buildSync, transformSync } from 'esbuild'
 
 class Base64Helper {
   decodeSync(text) { return Buffer.from(text, 'base64') }
@@ -107,6 +107,8 @@ test('native startup loads home data and can dial without a browser clock', asyn
   await checkChatDraftRecovery(native.exports.openWorkspaceOperations)
   await checkNotificationCatchup(native.exports.subscribeLiveNotifications, values, notices)
   const saveKey = (input) => native.exports.saveSetting({}, 'terminalKeys', JSON.stringify(input))
+  assert.equal((await native.exports.readSettings()).smartRail, true)
+  await saveKey({ action: 'smartRail', visible: false })
   assert.equal((await native.exports.readSettings()).smartRail, false)
   await saveKey({ action: 'smartRail', visible: true })
   await saveKey({ action: 'add', mode: 'combo', key: 'arrowUp', modifiers: ['ctrl'] })
@@ -776,9 +778,10 @@ test('Home Agents respects desktop verdicts, worker lineage, search, and owning 
   const hosts = [{ id: 'mac', name: 'Mac' }]
   const list = (overrides = {}, query = '') => homeAgentSections(hosts, views, { hostFilter: '', query,
     view: { groupBy: 'status', showWorkers: true, unreadOnly: false, ...overrides } })
-  const rows = list().sections[0].rows
-  assert.deepEqual(rows.map((row) => [row.title, row.depth, row.executionHost]), [['Review', 0, 'runtime:example'], ['Tests', 1, 'runtime:example']])
-  assert.deepEqual(list({ showWorkers: false }).sections[0].rows.map((row) => row.paneKey), ['lead'])
+  const rows = list().sections.flatMap((section) => section.rows)
+  assert.deepEqual(rows.map((row) => [row.title, row.depth, row.executionHost]), [['Review', 0, 'runtime:example'], ['Tests', 0, 'runtime:example']])
+  assert.deepEqual(list({ groupBy: 'desktop' }).sections[0].rows.map((row) => [row.title, row.depth, row.executionHost]), [['Review', 0, 'runtime:example'], ['Tests', 1, 'runtime:example']])
+  assert.deepEqual(list({ showWorkers: false }).sections.flatMap((section) => section.rows).map((row) => row.paneKey), ['lead'])
   assert.equal(list({ unreadOnly: true }, 'tests').sections[0].rows[0].clearable, true)
   views.set('mac', { live: false, info })
   const stale = list().sections[0].rows[0]
@@ -1408,10 +1411,11 @@ test('queued messages use the subscribed IDs, order, and session fence', async (
   const workspace = { id: 'repo::topic', executionHost: 'runtime:example' }
   const { desktop, calls, publish, reconnect } = desktopStub({
     'agentSession.hold': {}, 'agentSession.release': {}, 'agentSession.options': {},
-    'status.get': { capabilities: ['agent-session.queued-message-reorder.v1', 'agent-session.queued-message-edit.v1'] },
+    'status.get': { capabilities: ['agent-session.queued-message-reorder.v1', 'agent-session.queued-message-edit.v1', 'agent-session.queue-batch.v1'] },
     'agentSession.queuedMessageMove': ({ messageId }) => ({ ok: true, value: { messageId, status: 'moved' } }),
     'agentSession.queuedMessageDelete': ({ messageId }) => ({ ok: true, value: { messageId, deleted: true } }),
     'agentSession.queuedMessagesResume': { ok: true, value: { resumed: true } },
+    'agentSession.queuedMessagesSendAll': ({ batch }) => ({ ok: true, value: { accepted: true, messageIds: batch.messageIds } }),
     'agentSession.queuedMessageEditHold': ({ action, expectedBodyFingerprint }) => action === 'acquire'
       ? { status: 'held', fingerprint: expectedBodyFingerprint, leaseDurationMs: 120000, remainingMs: 120000 } : { status: 'released' },
     'agentSession.queuedMessageUpdate': ({ messageId }) => ({ ok: true, value: { messageId, status: 'updated' } })
@@ -1420,8 +1424,8 @@ test('queued messages use the subscribed IDs, order, and session fence', async (
   const chat = desktop.chat(workspace, { sessionId, agent: 'codex' }, (view) => views.push(view), () => {})
   try {
     await new Promise(setImmediate)
-    const queued = (messageId, position) => ({ messageId, position, state: 'waiting',
-      body: { kind: 'message', role: 'user', blocks: [{ type: 'text', text: `Text for ${messageId}` }] } })
+    const queued = (messageId, position, extra = {}) => ({ messageId, position, state: 'waiting',
+      body: { kind: 'message', role: 'user', blocks: [{ type: 'text', text: `Text for ${messageId}` }] }, ...extra })
     publish('agentSession.subscribe', { type: 'snapshot', sessionId, fence: 7,
       queuedMessages: [queued('second', 2), queued('first', 1)], queuePause: { reason: 'stopped' },
       page: { sessionId, epoch: 'epoch-1', direction: 'before', items: [], submissions: [], removedItemIds: [],
@@ -1430,6 +1434,7 @@ test('queued messages use the subscribed IDs, order, and session fence', async (
     assert.deepEqual(views.at(-1).queue.map(({ id }) => id), ['first', 'second'])
     assert.equal(views.at(-1).queuePaused, true)
     assert.equal(views.at(-1).canMoveQueue, true)
+    assert.equal(views.at(-1).canSendAllQueue, false)
     assert.equal(views.at(-1).queue[0].canEdit, true)
     await assert.rejects(chat.queueAction('delete', 'other', ''), /已变更/)
     const edit = await chat.beginQueueEdit('first')
@@ -1451,6 +1456,16 @@ test('queued messages use the subscribed IDs, order, and session fence', async (
     await chat.queueAction('resume', '', '')
     assert.equal(calls.at(-1).params.envelope.expectedRuntimeFence, 7)
     assert.equal(calls.at(-1).envelope.executionHost, workspace.executionHost)
+    publish('agentSession.subscribe', { type: 'snapshot', sessionId, fence: 7,
+      queuedMessages: [queued('first', 1, { batchRevision: 'rev-1' }), queued('second', 2)], queuePause: null,
+      page: { sessionId, epoch: 'epoch-1', direction: 'before', items: [], submissions: [], removedItemIds: [],
+        window: { oldest: null, newest: null, nextCursor: null }, hasOlder: false, hasNewer: false } })
+    await new Promise((resolve) => setTimeout(resolve, 35))
+    assert.equal(views.at(-1).canSendAllQueue, true)
+    await chat.queueAction('sendAll', '', '')
+    const sendAllCall = calls.find(({ method }) => method === 'agentSession.queuedMessagesSendAll')
+    assert.deepEqual(sendAllCall.params.batch, { revision: 'rev-1', messageIds: ['first', 'second'] })
+    assert.equal(typeof sendAllCall.params.envelope.clientOperationId, 'string')
     reconnect()
     await assert.rejects(chat.queueAction('delete', 'second', ''), /正在同步/)
   } finally { chat.dispose() }
@@ -1666,7 +1681,7 @@ test('workspace removal warns about local changes, fences confirmation, and rout
     ] },
     'git.status': { entries: [{ path: 'draft.txt', status: 'modified', area: 'unstaged' }] },
     'git.atRiskLocalFiles': { count: 2, complete: true },
-    'repo.hooks': { archiveTrust: { contentHash: 'archive-hash', scriptContent: 'echo archive' } },
+    'repo.hooks': ({ repo }) => repo === 'id:repo' ? { archiveTrust: { contentHash: 'archive-hash', scriptContent: 'echo archive' } } : {},
     'worktree.rm': { removed: true },
     'folderWorkspace.delete': { removed: true }
   })
@@ -2018,7 +2033,7 @@ test('Bot items page, comment and status stay on the selected Bot host', async (
   { id: 'e12', kind: 'commented', actor: { kind: 'owner' }, at: 12, data: { text: 'Yes', answers: 'e11' } }]
   question = ''
   const activity = (await session.show('open', '')).events
-  assert.deepEqual(activity.map(({ id }) => id), ['e11'])
+  assert.deepEqual(activity.map(({ id }) => id), ['e11', 'e12'])
   assert.deepEqual(activity[0].answers, [{ index: 0, question: 'Proceed?', answer: 'Yes' }])
   assert(calls.filter(({ method, envelope }) => method.startsWith('bots.items.owner.') && envelope).every(({ envelope }) => envelope.executionHost === hostId))
   reconnect()
@@ -2691,7 +2706,7 @@ test('Bot Google sign-in opens the scoped desktop browser and cancels only its o
     'google.signIn.wait': { flowId: 'flow', phase: 'signedIn', revision: 2 },
     'google.signIn.cancel': {},
     'browser.tabCreate': { browserPageId: 'page' },
-    'bots.googleSetup.start': {}, 'bots.chat.open': { sessionId: 'chat' },
+    'bots.googleSetup.start': { run: { id: 'run-1', state: 'running', steps: {} } }, 'bots.chat.open': { sessionId: 'chat' },
     'google.client.import': () => { configured = true; return { client: { clientId: 'fixture-id' } } }
   }, { pickTextFile: async (maxBytes) => { assert.equal(maxBytes, 65536); return chosen } })
   const [, remote] = await desktop.catalog('bots')
@@ -2780,7 +2795,7 @@ test('Home Bots groups rooms with their desktop and deduplicates a server shared
   const group = { id: 'room', name: 'Group', members: [], remoteMembers: [], updatedAt: 200 }
   const answer = (bots) => ({ kind: 'bots', bots, enabled: true, takesCreate: true, waits: {}, needsYou: {} })
   const hosts = [{ id: 'a', name: 'First' }, { id: 'b', name: 'Second' }]
-  const read = (id, groups) => ({ readAt: 100, groups, accessRequests: {}, answers: [
+  const read = (id, groups) => ({ readAt: 100, groupsByKey: { [`${id}\nlocal`]: groups }, accessRequests: {}, answers: [
     { key: `${id}\nlocal`, pairedHostId: id, executionHost: 'local', answer: answer([]) },
     { key: `${id}\nruntime:server`, pairedHostId: id, executionHost: 'runtime:server', installationId: 'server-install',
       serverLabel: 'Server', answer: answer([bot]) }
@@ -4001,4 +4016,380 @@ test('task writes retain the repository identity when GitHub issues share a numb
   assert.equal(writes[0].params.ownerRepo.repo, 'two')
   assert.equal(writes[0].params.ownerRepo.host, 'git.example.test')
   assert.deepEqual(writes[0].envelope.expectedRuntimeSource, { sourceId: 'host-id', runtimeId: 'runtime-id' })
+})
+
+test('native speech settings persist cleanly and speechRecognizer frames exact 1280/640 byte PCM chunks', async () => {
+  const values = new Map()
+  const native = { exports: {} }
+  const nativePlatform = new Map(platform)
+  nativePlatform.set('@ohos.data.relationalStore', {
+    SecurityLevel: { S1: 1 },
+    getRdbStore: async () => ({
+      async executeSql(sql, args) {
+        if (args?.length === 2) values.set(args[0], args[1])
+        else if (sql.startsWith('DELETE FROM settings')) values.delete(args[0])
+      },
+      async querySql(_sql, args = []) {
+        return { goToFirstRow: () => values.has(args[0]), getString: () => values.get(args[0]), close() {} }
+      }
+    })
+  })
+  nativePlatform.set('@ohos.data.preferences', {
+    getPreferences: async () => ({ getAll: async () => ({}) })
+  })
+  nativePlatform.set('@ohos.file.fs', {
+    statSync: () => ({ isDirectory: () => true }), listFileSync: () => []
+  })
+  nativePlatform.set('@ohos.i18n', { System: { getAppPreferredLanguage: () => 'zh-CN', getSystemLanguage: () => 'zh-CN' } })
+  runInNewContext(loadRuntime, { setTimeout, clearTimeout })(native, native.exports, (name) => nativePlatform.get(name) ?? {})
+  await native.exports.startMobile({ cacheDir: '/sandbox/cache', filesDir: '/sandbox/files' })
+  const initial = await native.exports.readSettings()
+  assert.equal(initial.dictationEngine, 'auto')
+  assert.equal(initial.nativeSpeechAvailable, false)
+  await native.exports.saveSetting({}, 'dictationEngine', 'phone')
+  assert.equal((await native.exports.readSettings()).dictationEngine, 'phone')
+  await native.exports.saveSetting({}, 'dictationEngine', 'computer')
+  assert.equal((await native.exports.readSettings()).dictationEngine, 'computer')
+
+  const written = []
+  let listener
+  let shutdownCount = 0
+  let finishCount = 0
+  const fakeEngine = {
+    setListener: (cb) => { listener = cb },
+    startListening: (params) => {
+      assert.equal(params.audioInfo.audioType, 'pcm')
+      assert.equal(params.audioInfo.sampleRate, 16000)
+      assert.equal(params.audioInfo.soundChannel, 1)
+      assert.equal(params.audioInfo.sampleBit, 16)
+      assert.match(params.sessionId, /^[a-zA-Z0-9_-]+$/)
+    },
+    writeAudio: (sid, bytes) => {
+      assert.ok(bytes.byteLength === 1280 || bytes.byteLength === 640, `unexpected chunk size ${bytes.byteLength}`)
+      assert.equal(bytes.buffer.byteLength, bytes.byteLength)
+      written.push({ sid, size: bytes.byteLength })
+    },
+    finish: (sid) => {
+      finishCount += 1
+      listener.onResult(sid, { isFinal: true, isLast: false, result: '你好' })
+      listener.onResult(sid, { isFinal: false, isLast: false, result: '世界' })
+      listener.onComplete(sid, 'recognize complete')
+    },
+    cancel: () => {},
+    shutdown: () => { shutdownCount += 1 }
+  }
+  const speechOut = buildSync({
+    entryPoints: [new URL('../mobile-harmony/platform/speech.js', import.meta.url).pathname],
+    bundle: true, format: 'cjs', platform: 'node', write: false, external: ['@hms.ai.speechRecognizer', '@ohos.hilog']
+  }).outputFiles[0].text
+  const speechMod = { exports: {} }
+  runInNewContext(`(function(module, exports, require) {${speechOut}\n})`, { setTimeout, clearTimeout, canIUse: () => true })(
+    speechMod, speechMod.exports, (name) => name === '@hms.ai.speechRecognizer' ? { createEngine: async () => fakeEngine } : {}
+  )
+  assert.equal(speechMod.exports.isNativeSpeechAvailable(), true)
+  const partials = []
+  const session = await speechMod.exports.startNativeSpeechSession({
+    id: 'id:with/invalid chars!',
+    onPartial: (text) => partials.push(text)
+  })
+  session.write(new Uint8Array(1000))
+  session.write(new Uint8Array(500))
+  assert.deepEqual(written.map((item) => item.size), [1280])
+  const text = await session.finish()
+  assert.equal(text, '你好世界')
+  assert.deepEqual(written.map((item) => item.size), [1280, 640])
+  assert.equal(finishCount, 1)
+  assert.equal(shutdownCount, 1)
+  assert.ok(partials.includes('你好世界'))
+
+  // Real-device regression: CoreSpeechKit may emit empty partial & empty final packets after speech.
+  let listener2
+  const fakeEngine2 = {
+    setListener: (cb) => { listener2 = cb },
+    startListening: () => {},
+    writeAudio: () => {},
+    finish: (sid) => {
+      listener2.onResult(sid, { isFinal: false, isLast: false, result: '你' })
+      listener2.onResult(sid, { isFinal: false, isLast: false, result: '你好' })
+      listener2.onResult(sid, { isFinal: false, isLast: false, result: '' })
+      listener2.onResult(sid, { isFinal: true, isLast: false, result: '' })
+      listener2.onResult(sid, { isFinal: true, isLast: true, result: '' })
+      listener2.onComplete(sid, 'recognize complete')
+    },
+    cancel: () => {},
+    shutdown: () => {}
+  }
+  const speechMod2 = { exports: {} }
+  runInNewContext(`(function(module, exports, require) {${speechOut}\n})`, { setTimeout, clearTimeout, canIUse: () => true })(
+    speechMod2, speechMod2.exports, (name) => name === '@hms.ai.speechRecognizer' ? { createEngine: async () => fakeEngine2 } : {}
+  )
+  const partials2 = []
+  const session2 = await speechMod2.exports.startNativeSpeechSession({
+    id: 'empty-final-regression',
+    onPartial: (value) => partials2.push(value)
+  })
+  assert.equal(await session2.finish(), '你好')
+  assert.deepEqual(partials2, ['你', '你好'])
+})
+
+test('file explorer uploads stream chunks via upstream uploadStagedFile, resolve clashes, and release handles', async () => {
+  const workspace = { id: 'repo::main', executionHost: '' }
+  const sent = []
+  const released = []
+  let failExists = true
+  const payload = Buffer.from('hello harmony upload')
+  const device = {
+    serve: async (verb, params) => {
+      if (verb === 'native.media.pick') {
+        assert.deepEqual(params, { source: 'files', multiple: true })
+        return { items: [{ handle: 'h1', byteLength: payload.length, mime: 'text/plain' }] }
+      }
+      if (verb === 'native.media.name') return { name: 'note.txt' }
+      if (verb === 'native.media.read') {
+        const slice = payload.subarray(params.offset, params.offset + params.length)
+        return { base64: slice.toString('base64'), eof: params.offset + slice.length >= payload.length }
+      }
+      if (verb === 'native.media.release') { released.push(params.handle); return { released: true } }
+      throw new Error(`unexpected verb ${verb}`)
+    }
+  }
+  const client = {
+    getState: () => 'connected',
+    getGeneration: () => 1,
+    sendRequest: async (method, params) => {
+      sent.push({ method, params })
+      if (method === 'runtime.status' || method === 'status.get') {
+        return { ok: true, result: { capabilities: ['files.upload.staged.v1', 'files.mutation-ownership.v1'] } }
+      }
+      if (method === 'worktree.show') {
+        return { ok: true, result: { worktree: { hostId: 'local' } } }
+      }
+      if (method === 'files.uploadBegin') {
+        if (failExists && params.relativePath === 'docs/note.txt') {
+          return { ok: false, error: { message: 'EEXIST: file already exists' } }
+        }
+        return { ok: true, result: { saveId: 'save-1' } }
+      }
+      if (method === 'files.pathsExist') {
+        return { ok: true, result: params.relativePaths.map((relativePath) => ({ relativePath, exists: relativePath === 'docs/note.txt' })) }
+      }
+      if (method === 'files.saveChunk') return { ok: true, result: {} }
+      if (method === 'files.uploadCommit') return { ok: true, result: {} }
+      if (method === 'files.saveAbort') return { ok: true, result: {} }
+      return { ok: true, result: {} }
+    }
+  }
+  const ops = openWorkspaceOperations(client, '', device, 'host-a')
+  assert.equal(await ops.canUploadFiles(workspace), true)
+  const picked = await ops.pickFilesToUpload()
+  assert.equal(picked.length, 1)
+  assert.equal(picked[0].name, 'note.txt')
+  const clash = await ops.uploadPickedFile(workspace, picked[0].id, 'docs', false)
+  assert.equal(clash.status, 'clash', clash.message)
+  assert.equal(clash.copyName, 'note copy.txt')
+  assert.equal(released.length, 0)
+  failExists = false
+  const progress = []
+  const done = await ops.uploadPickedFile(workspace, picked[0].id, 'docs', true, (bytes) => progress.push(bytes))
+  assert.equal(done.status, 'uploaded')
+  assert.equal(done.path, 'docs/note copy.txt')
+  assert.deepEqual(progress, [payload.length])
+  assert.deepEqual(released, ['h1'])
+  const chunk = sent.find((call) => call.method === 'files.saveChunk')
+  assert.equal(chunk.params.contentBase64, payload.toString('base64'))
+  const commit = sent.find((call) => call.method === 'files.uploadCommit')
+  assert.equal(commit.params.saveId, 'save-1')
+})
+
+test('source control builds compacted git tree rows and sends forceWithLease, publish, fetch, and pull', async () => {
+  const { gitTreeRows } = bundle.exports
+  const entries = [
+    { path: 'src/components/a.ts', area: 'unstaged', status: 'modified' },
+    { path: 'src/components/b.ts', area: 'staged', status: 'added' },
+    { path: 'src/components/a.ts', area: 'staged', status: 'modified' },
+    { path: 'README.md', area: 'unstaged', status: 'modified' }
+  ]
+  const expanded = gitTreeRows(entries, [])
+  assert.deepEqual(expanded.map((row) => [row.kind, row.name, row.depth, row.count]), [
+    ['folder', 'src/components', 0, 3],
+    ['file', 'a.ts', 1, 0],
+    ['file', 'a.ts', 1, 0],
+    ['file', 'b.ts', 1, 0],
+    ['file', 'README.md', 0, 0]
+  ])
+  const collapsed = gitTreeRows(entries, ['src/components'])
+  assert.deepEqual(collapsed.map((row) => [row.kind, row.name, row.collapsed]), [
+    ['folder', 'src/components', true],
+    ['file', 'README.md', false]
+  ])
+  const calls = []
+  const client = {
+    getState: () => 'connected',
+    getGeneration: () => 1,
+    sendRequest: async (method, params) => {
+      calls.push({ method, params })
+      if (method === 'git.status') {
+        return { ok: true, result: {
+          branch: 'feat/test', head: 'abc',
+          entries: [{ path: 'README.md', area: 'unstaged', status: 'modified' }],
+          upstreamStatus: { hasUpstream: true, upstreamName: 'origin/feat/test', ahead: 1, behind: 1, behindCommitsArePatchEquivalent: true }
+        } }
+      }
+      return { ok: true, result: { success: true } }
+    }
+  }
+  const ops = openWorkspaceOperations(client, '', { serve: async () => ({}) }, 'host-a')
+  const workspace = { id: 'repo::main', executionHost: '' }
+  const snapshot = await ops.git(workspace)
+  assert.equal(snapshot.shouldForcePush, true)
+  await ops.syncGit(workspace, 'force-push')
+  await ops.syncGit(workspace, 'publish')
+  await ops.syncGit(workspace, 'fetch')
+  await ops.syncGit(workspace, 'pull')
+  await ops.syncGit(workspace, true)
+  await ops.syncGit(workspace, false)
+  assert.deepEqual(calls.slice(1), [
+    { method: 'git.push', params: { worktree: 'id:repo::main', forceWithLease: true } },
+    { method: 'git.push', params: { worktree: 'id:repo::main', publish: true } },
+    { method: 'git.fetch', params: { worktree: 'id:repo::main' } },
+    { method: 'git.pull', params: { worktree: 'id:repo::main' } },
+    { method: 'git.push', params: { worktree: 'id:repo::main' } },
+    { method: 'git.fastForward', params: { worktree: 'id:repo::main' } }
+  ])
+})
+
+test('native.media.read reads staged photo bytes asynchronously via readBytes (v1.4.318 contract)', async () => {
+  const sample = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03, 0x04])
+  const files = new Map([['file://media/Photo/1/test.png', sample]])
+  const fdMap = new Map()
+  let nextFd = 10
+  const devPlatform = new Map(platform)
+  devPlatform.set('@ohos.file.fs', {
+    OpenMode: { READ_ONLY: 0, WRITE_ONLY: 1, CREATE: 2, TRUNC: 4 },
+    openSync: (path) => {
+      const fd = nextFd++
+      if (!files.has(path)) files.set(path, Buffer.alloc(0))
+      fdMap.set(fd, path)
+      return { fd }
+    },
+    statSync: (fd) => ({ size: files.get(fdMap.get(fd))?.length ?? 0 }),
+    readSync: (fd, buf, opts) => {
+      const src = files.get(fdMap.get(fd))
+      const slice = src.subarray(opts.offset, opts.offset + buf.byteLength)
+      new Uint8Array(buf).set(slice)
+      return slice.length
+    },
+    read: async (fd, buf, opts) => {
+      const src = files.get(fdMap.get(fd))
+      const slice = src.subarray(opts.offset, opts.offset + buf.byteLength)
+      new Uint8Array(buf).set(slice)
+      return slice.length
+    },
+    writeSync: (fd, buf) => {
+      const path = fdMap.get(fd)
+      files.set(path, Buffer.concat([files.get(path), Buffer.from(buf)]))
+      return buf.byteLength
+    },
+    closeSync: (file) => fdMap.delete(file.fd),
+    unlinkSync: (path) => files.delete(path)
+  })
+  devPlatform.set('@ohos.file.photoAccessHelper', {
+    PhotoSelectOptions: class {},
+    PhotoViewMIMETypes: { IMAGE_TYPE: 'IMAGE_TYPE' },
+    PhotoViewPicker: class { async select() { return { photoUris: ['file://media/Photo/1/test.png'] } } }
+  })
+  devPlatform.set('@ohos.file.picker', { DocumentSelectOptions: class {}, DocumentViewPicker: class {} })
+  devPlatform.set('@ohos.pasteboard', { getSystemPasteboard: () => ({}) })
+  devPlatform.set('@ohos.multimedia.image', {})
+  devPlatform.set('@ohos.multimedia.audio', {})
+  devPlatform.set('@ohos.abilityAccessCtrl', {})
+  devPlatform.set('@ohos.file.fileuri', {})
+  devPlatform.set('@ohos.net.http', {})
+  devPlatform.set('@ohos.vibrator', { startVibration: async () => {} })
+  devPlatform.set('@hms.collaboration.systemShare', {})
+  const devOut = (await build({
+    entryPoints: [new URL('../mobile-harmony/device.js', import.meta.url).pathname],
+    bundle: true, format: 'cjs', platform: 'browser', write: false,
+    external: ['@ohos.*', '@hms.*'],
+    inject: [new URL('../mobile-harmony/platform/globals.js', import.meta.url).pathname],
+    nodePaths: [new URL('../.upstream/a00f02cf34e7c0a87f1383e17332879d9230829b/mobile/node_modules', import.meta.url).pathname],
+    plugins: [{
+      name: 'upstream-alias',
+      setup(pluginBuild) {
+        const upstream = new URL('../.upstream/a00f02cf34e7c0a87f1383e17332879d9230829b/', import.meta.url).pathname
+        const plat = new URL('../mobile-harmony/platform/', import.meta.url).pathname
+        pluginBuild.onResolve({ filter: /^\.\/locales-compressed\/.*\.generated$/ }, (args) =>
+          ({ path: args.path, namespace: 'orca-empty-locale' }))
+        pluginBuild.onLoad({ filter: /.*/, namespace: 'orca-empty-locale' }, () =>
+          ({ contents: 'export default ""', loader: 'js' }))
+        pluginBuild.onResolve({ filter: /^orca-upstream\// }, (args) =>
+          pluginBuild.resolve(upstream + args.path.slice('orca-upstream/'.length), { kind: args.kind, resolveDir: upstream }))
+        pluginBuild.onResolve({ filter: /^expo-file-system$/ }, () => ({ path: plat + 'file-system.js' }))
+        pluginBuild.onResolve({ filter: /^react-native$/ }, () => ({ path: plat + 'react-native.js' }))
+        pluginBuild.onResolve({ filter: /^expo-localization$/ }, () => ({ path: plat + 'localization.js' }))
+      }
+    }]
+  })).outputFiles[0].text
+  const devMod = { exports: {} }
+  runInNewContext(`(function(module, exports, require) {${devOut}\n})`, { setTimeout, clearTimeout, TextDecoder, TextEncoder, URL })(
+    devMod, devMod.exports, (name) => devPlatform.get(name) ?? {}
+  )
+  const verbs = devMod.exports.createDeviceVerbs({ cacheDir: '/cache' }, { getGeneration: () => 1, getState: () => 'connected' }, () => {})
+  const picked = await verbs.serve('native.media.pick', { source: 'library', multiple: false })
+  assert.equal(picked.items.length, 1)
+  const read = await verbs.serve('native.media.read', { handle: picked.items[0].handle, offset: 0, length: sample.length })
+  assert.equal(read.base64, sample.toString('base64'))
+  assert.equal(read.eof, true)
+  const name = await verbs.serve('native.media.name', { handle: picked.items[0].handle })
+  assert.equal(name.name, 'test.png')
+  await verbs.serve('native.media.release', { handle: picked.items[0].handle })
+  verbs.dispose()
+})
+
+test('quote reply helpers format multiline passages and append cleanly to draft', () => {
+  const { formatNativeChatQuote, appendNativeChatQuote } = bundle.exports
+  assert.equal(formatNativeChatQuote('line 1\n\nline 2\u2028line 3'), '> line 1\n>\n> line 2\n> line 3\n\n')
+  assert.equal(appendNativeChatQuote('', '> hi\n\n'), '> hi\n\n')
+  assert.equal(appendNativeChatQuote('my note   ', '> hi\n\n'), 'my note\n\n> hi\n\n')
+})
+
+test('structured chat detects usageLimitReached cut, probes canSwitchAccount, and continues with upstream message', async () => {
+  const sessionId = '00000000-0000-4000-8000-000000000099'
+  const epoch = 'epoch-ul-1'
+  const now = Date.now()
+  const resetsAt = now - 60_000
+  const turn = (itemId, sequence, body, turnScope = undefined) => ({
+    itemId, sequence, revision: 1, observedAt: sequence, producer: { kind: 'root' }, ...(turnScope ? { turnScope } : {}), body
+  })
+  const { desktop, calls, publish } = desktopStub({
+    'agentSession.hold': {}, 'agentSession.release': {},
+    'status.get': { capabilities: ['agent-session.send-usage-limit-continuation.v1'] },
+    'agentSession.options': { canSwitchAccount: true },
+    'agentSession.send': ({ envelope }) => ({ ok: true, value: { clientMessageId: envelope.clientOperationId, submission: { dispatchState: 'dispatched' } } })
+  })
+  const views = []
+  const chat = desktop.chat({ id: 'workspace' }, { sessionId, agent: 'codex' }, (view) => views.push(view), assert.fail)
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 40))
+  try {
+    await new Promise(setImmediate)
+    publish('agentSession.subscribe', { type: 'snapshot', sessionId, fence: 7, page: { sessionId, epoch, items: [
+      turn('turn-1', 1, { kind: 'turn', turnId: 't1', state: 'completed', outcome: 'failure', completedAt: now - 120_000 }),
+      turn('notice-1', 2, {
+        kind: 'status', text: 'Usage limit reached',
+        failure: { kind: 'usageLimitReached', usageLimit: { resetsAt } }
+      }, { kind: 'turn', turnItemId: 'turn-1' })
+    ], submissions: [], removedItemIds: [], window: { oldest: { epoch, sequence: 1 }, newest: { epoch, sequence: 2 }, nextCursor: null }, hasOlder: false } })
+    await tick()
+    await tick()
+    const limit = views.at(-1)?.usageLimit
+    assert.ok(limit, `expected usageLimit on snapshot, got ${JSON.stringify(limit)}`)
+    assert.equal(limit.turnItemId, 'turn-1')
+    assert.equal(limit.resetsAt, resetsAt)
+    assert.equal(limit.canSwitchAccount, true)
+    await chat.continueUsageLimit('turn-1')
+    const sent = calls.find(({ method }) => method === 'agentSession.send')
+    assert.ok(sent, 'expected agentSession.send call')
+    assert.match(sent.params.body.blocks[0].text, /Continue where you left off/)
+    assert.equal(sent.params.usageLimitContinuationOfTurnItemId, 'turn-1')
+  } finally { chat.dispose() }
 })

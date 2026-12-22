@@ -1,7 +1,13 @@
 import image from '@ohos.multimedia.image'
 import { buildMobileBrowserScreencastRequest } from 'orca-upstream/mobile/src/browser/screencast/browser-screencast-request'
-import { browserWheelDeltaFromScreen, computeBrowserFrameGeometry, computeBrowserTouchClickRadiusCss,
+import { browserScreenToPageCssScale, computeBrowserFrameGeometry, computeBrowserTouchClickRadiusCss,
   mapScreenToBrowserPoint, clampBrowserZoomState } from 'orca-upstream/mobile/src/browser/page-interaction/browser-touch-geometry'
+
+function browserWheelDeltaFromScreen(screenDx, screenDy, geometry, zoomScale) {
+  const scale = browserScreenToPageCssScale(geometry, zoomScale) ?? 1
+  const round = (value) => { const n = Math.round(value); return Object.is(n, -0) ? 0 : n }
+  return { dx: round(-screenDx / scale), dy: round(-screenDy / scale) }
+}
 import { createPinchGesture, updatePinchZoom, MIN_ZOOM, MAX_ZOOM } from 'orca-upstream/mobile/src/browser/screencast/mobile-browser-frame-state'
 import { displayBrowserUrl, normalizeBrowserUrl } from 'orca-upstream/mobile/src/browser/pane-view/browser-url'
 import { browserNavigate, browserGoBack, browserGoForward, browserReload, browserStop, browserPointerClick,

@@ -33,9 +33,13 @@ import { fileDirectoryRead, legacyFileListRead } from 'orca-upstream/mobile/src/
 import { directoryCacheFromFileList } from 'orca-upstream/mobile/src/files/explorer/file-list-fallback'
 import { isMobileMethodUnavailableError } from 'orca-upstream/mobile/src/transport/rpc/mobile-method-unavailable'
 import { nativeChatFileSearchRead, nativeChatFileInventoryRead } from 'orca-upstream/mobile/src/files/explorer/native-chat-file-search-operations'
-import { DIRECTORY_PAGE_SIZE, flattenDirectoryCache, isMarkdownPath, listedPathMatches, searchResultRows } from 'orca-upstream/mobile/src/files/explorer/file-tree'
-import { canPreviewMobileFileRow } from 'orca-upstream/mobile/src/files/preview/mobile-file-preview-navigation'
+import { DIRECTORY_PAGE_SIZE, flattenDirectoryCache, isMarkdownPath } from 'orca-upstream/mobile/src/files/explorer/file-tree'
+import { listedPathMatches, searchResultRows } from 'orca-upstream/mobile/src/files/explorer/file-search-rows'
 import { classifyMobileArtifact } from 'orca-upstream/mobile/src/files/preview/mobile-artifact-kind'
+
+function canPreviewMobileFileRow(item) {
+  return item.kind === 'text' || classifyMobileArtifact(item.relativePath) === 'image' || mobileFileMediaMime(item.relativePath) !== null
+}
 import { buildFolderStatusMap, buildIgnoredSet, buildStatusMap, getPathDecoration, shouldShowIgnoredDecoration } from 'orca-upstream/src/shared/git/status/git-path-decoration'
 import { STATUS_LABELS } from 'orca-upstream/src/shared/git/status/git-status-labels'
 import { getRepoIdFromWorktreeId, worktreeIdsEqual } from 'orca-upstream/src/shared/worktree/id'
@@ -49,6 +53,13 @@ import { markdownTabRead, markdownTabSave, sessionMarkdownNoteCreate } from 'orc
 import { sourceFileOpenRun } from 'orca-upstream/mobile/src/files/session-documents/mobile-source-file-open-operations'
 import { captureMobileFileMutationOwnership } from 'orca-upstream/mobile/src/files/mutation-ownership/mobile-file-mutation-ownership'
 import { isFileExistsErrorMessage } from 'orca-upstream/mobile/src/files/mutation-ownership/file-exists-error'
+import { STAGED_FILE_UPLOAD_RUNTIME_CAPABILITY } from 'orca-upstream/src/shared/file-write/staged-file-save'
+import { FILE_MUTATION_OWNERSHIP_RUNTIME_CAPABILITY } from 'orca-upstream/src/shared/file-access/files-runtime-capabilities'
+import { firstFreeCopyName, uploadStagedFile, uploadStagedFileAsCopy, UploadUnconfirmedError } from 'orca-upstream/mobile/src/files/explorer/mobile-file-explorer-upload'
+import { childPathOf } from 'orca-upstream/mobile/src/files/explorer/mobile-file-explorer-mutations'
+import { BRIDGE_MEDIA_MAX_LIVE_HANDLES } from 'orca-upstream/mobile/src/mobile-web-shell/bridge/native-capabilities/bridge-media-verbs'
+import { MOBILE_PICKED_FILE_MAX_BYTES } from 'orca-upstream/mobile/src/platform/media-picking/media-picker-contract'
+import { shouldForcePushWithLeaseForUpstream } from 'orca-upstream/src/shared/git/remotes/git-upstream-status'
 import { fileTapOpenRun } from 'orca-upstream/mobile/src/files/session-documents/mobile-file-tap-operations'
 import { shouldReadMarkdownFromDiskAfterReadTabFailure } from 'orca-upstream/mobile/src/files/session-documents/mobile-markdown-disk-fallback'
 import { gitStatusHostPayloadRead, gitCommitCompareRead, gitRemoteCommitUrlRead } from 'orca-upstream/mobile/src/source-control/git/mobile-git-read-operations'
@@ -147,7 +158,15 @@ import { buildMobileWorkspacePlan } from 'orca-upstream/mobile/src/worktree/work
 import { buildProjectSectionCatalog } from 'orca-upstream/mobile/src/worktree/project-sections/project-section-catalog'
 import { hostProjectGroupsRead, projectSectionsRead, readServedProjectSections } from 'orca-upstream/mobile/src/worktree/project-sections/project-sections-operations'
 import { getMobileWorkspaceLineageGroupKey } from 'orca-upstream/mobile/src/worktree/agent-lineage/mobile-workspace-lineage'
-import { countActiveWorkspaceFilters, changedWorkspaceRowFilters, NO_WORKSPACE_ROW_FILTERS } from 'orca-upstream/src/shared/workspace-view/workspace-row-filters'
+import { activeWorkspaceRowFilterKeys, changedWorkspaceRowFilters, NO_WORKSPACE_ROW_FILTERS } from 'orca-upstream/src/shared/workspace-view/workspace-row-filters'
+
+function countActiveWorkspaceFilters(filters, knownRepoIds) {
+  const counted = activeWorkspaceRowFilterKeys(filters).filter(
+    (key) => key !== 'filterRepoIds' && (key !== 'alwaysShowDefaultBranchWorkspace' || filters.hideSleepingWorkspaces)
+  )
+  const selectedRepoCount = knownRepoIds.filter((id) => filters.filterRepoIds.includes(id)).length
+  return counted.length + selectedRepoCount
+}
 import { WORKSPACE_GROUP_BY_CHOICES, WORKSPACE_SORT_BY_CHOICES, WORKSPACE_PROJECT_ORDER_CHOICES,
   WORKSPACE_CARD_LAYOUT_CHOICES, WORKSPACE_CARD_PROPERTY_CHOICES, WORKSPACE_CARD_DISPLAY_CHOICES,
   WORKSPACE_AGENT_ACTIVITY_LAYOUT_CHOICES, getWorkspaceCardPropertiesValue, getWorkspaceCardDisplayChoiceLabel,
@@ -207,7 +226,77 @@ export function fileSearchRows(folders, query, remote) {
   return [...remote, ...projectFileSearch(listedPathMatches(Object.fromEntries(folders), query, 32, seen))]
 }
 
+export function gitTreeRows(entries, collapsedDirs = []) {
+  const collapsed = new Set(collapsedDirs)
+  const root = { name: '', path: '', folders: new Map(), files: [] }
+  for (const entry of entries) {
+    const parts = entry.path.split('/')
+    let node = root
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      const part = parts[i]
+      let child = node.folders.get(part)
+      if (!child) {
+        const nextPath = node.path ? `${node.path}/${part}` : part
+        child = { name: part, path: nextPath, folders: new Map(), files: [] }
+        node.folders.set(part, child)
+      }
+      node = child
+    }
+    node.files.push({ entry, name: parts[parts.length - 1] })
+  }
+  const rows = []
+  function countFiles(node) {
+    let total = node.files.length
+    for (const child of node.folders.values()) total += countFiles(child)
+    return total
+  }
+  function walk(node, depth) {
+    const folders = [...node.folders.values()].sort((a, b) => compareFileNames(a.name, b.name))
+    for (let folder of folders) {
+      let label = folder.name
+      while (folder.files.length === 0 && folder.folders.size === 1) {
+        const only = folder.folders.values().next().value
+        label = `${label}/${only.name}`
+        folder = only
+      }
+      const key = folder.path
+      const isCollapsed = collapsed.has(key)
+      rows.push({
+        id: `dir:${key}`, kind: 'folder', path: key, name: label, depth,
+        count: countFiles(folder), collapsed: isCollapsed
+      })
+      if (!isCollapsed) walk(folder, depth + 1)
+    }
+    const files = [...node.files].sort((a, b) => compareFileNames(a.name, b.name))
+    for (const file of files) {
+      rows.push({
+        id: `file:${file.entry.area ?? 'branch'}:${file.entry.path}`,
+        kind: 'file', path: file.entry.path, name: file.name, depth,
+        count: 0, collapsed: false, entry: file.entry
+      })
+    }
+  }
+  walk(root, 0)
+  return rows
+}
+
+function toStagedUploadFile(device, item, name) {
+  let released = false
+  return {
+    name,
+    byteLength: item.byteLength,
+    read: (offset, length) => device.serve('native.media.read', { handle: item.handle, offset, length }),
+    keepAlive: async () => { await device.serve('native.media.name', { handle: item.handle }).catch(() => {}) },
+    release: async () => {
+      if (released) return
+      released = true
+      await device.serve('native.media.release', { handle: item.handle }).catch(() => {})
+    }
+  }
+}
+
 export function openWorkspaceOperations(client, hostToken, device, pairedHostId, deviceStore) {
+  const stagedUploads = new Map()
   const scoped = (row) => row.executionHost ? scopeRpcClientToExecutionHost(client, row.executionHost) : client
   const transcriptCache = (workspace, tab) => chatCache(pairedHostId,
     [workspace.executionHost ?? '', workspace.id, tab?.sessionId ?? null, tab?.agent ?? ''], deviceStore)
@@ -928,10 +1017,87 @@ export function openWorkspaceOperations(client, hostToken, device, pairedHostId,
       return device.openFileMedia({ action, worktreeId: workspace.id, relativePath: path, executionHost: workspace.executionHost, mimeType })
     },
     cancelMedia() { return device.openFileMedia({ action: 'cancel' }) },
+    async canUploadFiles(workspace) {
+      try {
+        const status = await readHostStatusReply(scoped(workspace))
+        const caps = readProbedHostCapabilities(status)
+        return caps?.includes(STAGED_FILE_UPLOAD_RUNTIME_CAPABILITY) === true &&
+          caps?.includes(FILE_MUTATION_OWNERSHIP_RUNTIME_CAPABILITY) === true
+      } catch { return false }
+    },
+    async pickFilesToUpload() {
+      let picked
+      try {
+        picked = await device.serve('native.media.pick', { source: 'files', multiple: true })
+      } catch (error) {
+        const code = error?.code
+        if (code === 'native_media_too_large') {
+          throw new Error(`暂不支持上传超过 ${Math.floor(MOBILE_PICKED_FILE_MAX_BYTES / (1024 * 1024))} MB 的文件。`)
+        }
+        if (code === 'native_media_handle_cap') {
+          throw new Error(`一次最多同时上传 ${BRIDGE_MEDIA_MAX_LIVE_HANDLES} 个文件。`)
+        }
+        throw error
+      }
+      const items = Array.isArray(picked?.items) ? picked.items : []
+      const results = []
+      for (const item of items) {
+        let name = 'file'
+        try {
+          const reply = await device.serve('native.media.name', { handle: item.handle })
+          if (typeof reply?.name === 'string' && reply.name.trim()) name = reply.name.trim()
+        } catch {}
+        const id = randomUUID()
+        const file = toStagedUploadFile(device, item, name)
+        stagedUploads.set(id, file)
+        results.push({ id, name, byteLength: item.byteLength })
+      }
+      return results
+    },
+    async uploadPickedFile(workspace, uploadId, parent, keepBoth, onProgress) {
+      const file = stagedUploads.get(uploadId)
+      if (!file) return { status: 'failed', path: '', copyName: '', message: '文件已失效，请重新选择。' }
+      const port = scoped(workspace)
+      const target = { exec: workspace.executionHost || LOCAL_EXECUTION_HOST_ID, worktree: workspace.id }
+      const events = { progress: (sent) => { if (typeof onProgress === 'function') onProgress(sent) } }
+      try {
+        if (keepBoth) {
+          const path = await uploadStagedFileAsCopy(port, target, file, parent, events)
+          stagedUploads.delete(uploadId)
+          await file.release()
+          return { status: 'uploaded', path, copyName: '', message: '' }
+        }
+        const path = childPathOf(parent, file.name)
+        await uploadStagedFile(port, target, file, path, events)
+        stagedUploads.delete(uploadId)
+        await file.release()
+        return { status: 'uploaded', path, copyName: '', message: '' }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (error instanceof UploadUnconfirmedError) {
+          stagedUploads.delete(uploadId)
+          await file.release()
+          return { status: 'unconfirmed', path: '', copyName: '', message: '无法确认上传结果，请刷新文件夹核对。' }
+        }
+        if (!keepBoth && isFileExistsErrorMessage(message)) {
+          const copyName = (await firstFreeCopyName(port, target, parent, file.name)) ?? ''
+          return { status: 'clash', path: '', copyName, message: '' }
+        }
+        stagedUploads.delete(uploadId)
+        await file.release()
+        return { status: 'failed', path: '', copyName: '', message: message || '上传失败。' }
+      }
+    },
+    async releasePickedFile(uploadId) {
+      const file = stagedUploads.get(uploadId)
+      stagedUploads.delete(uploadId)
+      await file?.release()
+    },
     async git(workspace) {
       const result = await execute(gitStatusHostPayloadRead, scoped(workspace), { worktree: id(workspace) })
-      return { ...result, entries: result.entries.map((entry) => ({ ...entry, resolutions: getConflictResolutions(entry),
-        canStage: canStageStatusEntry(entry), canUnstage: canUnstageStatusEntry(entry), canDiscard: canDiscardStatusEntry(entry) })) }
+      return { ...result, shouldForcePush: shouldForcePushWithLeaseForUpstream(result.upstreamStatus),
+        entries: result.entries.map((entry) => ({ ...entry, resolutions: getConflictResolutions(entry),
+          canStage: canStageStatusEntry(entry), canUnstage: canUnstageStatusEntry(entry), canDiscard: canDiscardStatusEntry(entry) })) }
     },
     async localBranches(workspace) {
       const reply = await scoped(workspace).sendRequest('git.localBranches', { worktree: id(workspace) }, mutationPolicy)
@@ -1096,8 +1262,26 @@ export function openWorkspaceOperations(client, hostToken, device, pairedHostId,
       throw new Error(result.error || '无法生成提交说明。')
     },
     cancelCommitMessage(workspace) { return cancelMobileCommitMessage(scoped(workspace), workspace.id) },
-    async syncGit(workspace, push) {
-      await execute(push ? gitPushRun : gitFastForwardRun, scoped(workspace), { worktree: id(workspace) }, mutationPolicy)
+    async syncGit(workspace, action) {
+      const port = scoped(workspace)
+      const worktree = id(workspace)
+      const mode = typeof action === 'boolean' ? (action ? 'push' : 'fast-forward') : action
+      if (mode === 'push') {
+        await execute(gitPushRun, port, { worktree }, mutationPolicy)
+      } else if (mode === 'force-push') {
+        await execute(gitPushRun, port, { worktree, forceWithLease: true }, mutationPolicy)
+      } else if (mode === 'publish') {
+        await execute(gitPushRun, port, { worktree, publish: true }, mutationPolicy)
+      } else if (mode === 'fast-forward') {
+        await execute(gitFastForwardRun, port, { worktree }, mutationPolicy)
+      } else if (mode === 'fetch' || mode === 'pull') {
+        const reply = await port.sendRequest(mode === 'fetch' ? 'git.fetch' : 'git.pull', { worktree }, mutationPolicy)
+        if (!reply.ok || reply.result?.success === false) {
+          throw new Error(reply.error?.message || reply.result?.error || (mode === 'fetch' ? '桌面获取失败。' : '桌面拉取失败。'))
+        }
+      } else {
+        throw new Error('不支持的 Git 操作。')
+      }
     },
     async diff(workspace, entry) {
       const staged = entry.area === 'staged'
@@ -1995,9 +2179,9 @@ export function openWorkspaceOperations(client, hostToken, device, pairedHostId,
             if (action === 'agent' && value !== bot.agent && offered.agents.includes(value)) updates = { agent: value, launch: null }
             else if (action === 'chat-defaults') updates = { launch: null }
             else if (action === 'model' && offered.models.some((row) => row.id === value)) {
-              updates = { launch: botLaunchWithPicks(bot.launch, [{ optionId: 'model', modelId: value, value }]) }
+              updates = { launch: botLaunchWithPicks(bot.agent, bot.launch, [{ optionId: 'model', modelId: value, value }]) }
             } else if (action === 'effort' && offered.efforts.some((row) => row.id === value)) {
-              updates = { launch: offered.model ? botLaunchWithPicks(bot.launch, [{ optionId: 'effort', modelId: offered.model, value }])
+              updates = { launch: offered.model ? botLaunchWithPicks(bot.agent, bot.launch, [{ optionId: 'effort', modelId: offered.model, value }])
                 : botLaunchFromChoices({ options: { ...bot.launch?.options, effort: value } }) }
             }
             if (!updates || updates.launch === undefined) throw new Error('桌面未提供这项设置。')

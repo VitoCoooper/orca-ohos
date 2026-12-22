@@ -90,6 +90,12 @@ function providerFile(uri) {
           this.offset += count
           return new Uint8Array(bytes, 0, count)
         },
+        async readBytes(length) {
+          const bytes = new ArrayBuffer(length)
+          const count = await fs.read(file.fd, bytes, { offset: this.offset })
+          this.offset += count
+          return new Uint8Array(bytes, 0, count)
+        },
         close: () => fs.closeSync(file)
       }
     }
@@ -102,7 +108,7 @@ function createMedia(context) {
   const ownsStagedUri = (uri) => uri.startsWith(root)
   const registry = new MediaHandleRegistry({ now: Date.now, discard })
   const serve = createNativeMediaVerbServer({
-    registry, discard, ownsStagedUri, openFile: providerFile,
+    registry, discard, ownsStagedUri, openFile: providerFile, reportsSkipped: () => false,
     async launchLibrary({ multiple, limit }) {
       const options = new photos.PhotoSelectOptions()
       options.MIMEType = photos.PhotoViewMIMETypes.IMAGE_TYPE
@@ -191,7 +197,7 @@ function createMicrophone(context, keepScreenOn) {
     return closing.then(() => true)
   }
 
-  async function start(requestedRate) {
+  async function start(requestedRate, requestedSource) {
     if (recorder || starting) return { started: recorder !== null, sampleRate, permission: 'granted' }
     const epoch = ++generation
     starting = true
@@ -202,11 +208,14 @@ function createMicrophone(context, keepScreenOn) {
       if (permission.authResults[0] !== 0) return { started: false, sampleRate, permission: 'denied' }
       if (epoch !== generation) return { started: false, sampleRate, permission: 'granted' }
       sampleRate = [8000, 16000, 24000, 32000, 44100, 48000].includes(requestedRate) ? requestedRate : 16000
+      const source = requestedSource === 'voice_recognition' && audio.SourceType.SOURCE_TYPE_VOICE_RECOGNITION !== undefined
+        ? audio.SourceType.SOURCE_TYPE_VOICE_RECOGNITION
+        : audio.SourceType.SOURCE_TYPE_MIC
       queue = []; buffered = 0; droppedBytes = 0; interruption = null
       current = await audio.createAudioCapturer({
         streamInfo: { samplingRate: sampleRate, channels: audio.AudioChannel.CHANNEL_1,
           sampleFormat: audio.AudioSampleFormat.SAMPLE_FORMAT_S16LE, encodingType: audio.AudioEncodingType.ENCODING_TYPE_RAW },
-        capturerInfo: { source: audio.SourceType.SOURCE_TYPE_MIC, capturerFlags: 0 }
+        capturerInfo: { source, capturerFlags: 0 }
       })
       current.on('readData', (buffer) => {
         if (epoch !== generation) return
@@ -241,7 +250,7 @@ function createMicrophone(context, keepScreenOn) {
   return {
     openLink(value) { requireActive(); return openDeviceLink(context, value) },
     async serve(verb, params) {
-      if (verb === 'native.audio.start') return start(params.sampleRate)
+      if (verb === 'native.audio.start') return start(params.sampleRate, params.source)
       if (verb === 'native.audio.read') {
         const result = { ...drain(params.maxBytes), recording: recorder !== null, interruption }
         interruption = null

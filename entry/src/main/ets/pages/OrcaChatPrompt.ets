@@ -51,13 +51,33 @@ export struct OrcaChatPrompt {
         Scroll() {
           Column({ space: 7 }) {
             if (this.prompt.text) Text(this.prompt.text).fontColor(this.color).fontSize(13).copyOption(CopyOptions.LocalDevice)
-            ForEach(this.prompt.choices, (choice: ChatChoice) => {
-              Button(choice.label, { type: ButtonType.Normal })
-                .attributeModifier(new OrcaButtonStyle(this.color, Color.Transparent, 40))
-                .width('100%').border({ width: 0.5, color: this.muted }).enabled(!this.busy)
-                .onClick(() => this.onApprove(this.prompt, choice.id))
-              if (choice.detail) Text(choice.detail).fontColor(this.muted).fontSize(12)
-            }, (choice: ChatChoice) => choice.id)
+            if (this.prompt.choices.length === 2) {
+              Row({ space: 8 }) {
+                ForEach(this.prompt.choices, (choice: ChatChoice, index: number) => {
+                  Button(choice.label, { type: ButtonType.Normal })
+                    .attributeModifier(new OrcaButtonStyle(
+                      index === 1 ? this.surface : this.color,
+                      index === 1 ? this.color : Color.Transparent,
+                      42
+                    ))
+                    .layoutWeight(1)
+                    .border(index === 0 ? { width: 0.5, color: this.muted } : { width: 0 })
+                    .enabled(!this.busy)
+                    .onClick(() => this.onApprove(this.prompt, choice.id))
+                }, (choice: ChatChoice) => choice.id)
+              }.width('100%')
+              ForEach(this.prompt.choices, (choice: ChatChoice) => {
+                if (choice.detail) Text(`${choice.label}：${choice.detail}`).fontColor(this.muted).fontSize(12)
+              }, (choice: ChatChoice) => `detail:${choice.id}`)
+            } else {
+              ForEach(this.prompt.choices, (choice: ChatChoice) => {
+                Button(choice.label, { type: ButtonType.Normal })
+                  .attributeModifier(new OrcaButtonStyle(this.color, Color.Transparent, 40))
+                  .width('100%').border({ width: 0.5, color: this.muted }).enabled(!this.busy)
+                  .onClick(() => this.onApprove(this.prompt, choice.id))
+                if (choice.detail) Text(choice.detail).fontColor(this.muted).fontSize(12)
+              }, (choice: ChatChoice) => choice.id)
+            }
             ForEach(this.prompt.questions, (question: ChatQuestion) => {
               Text(question.title).fontColor(this.color).fontSize(14).fontWeight(FontWeight.Medium)
               ForEach(question.choices, (choice: ChatChoice) => {

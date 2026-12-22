@@ -128,7 +128,7 @@ export struct OrcaWorkspaceCreate {
     } finally { if (this.mounted) this.busy = false }
   }
 
-  private async create(): Promise<void> {
+  private async submitCreate(): Promise<void> {
     if (!this.canCreate() || !this.session) return
     const input: WorkspaceCreateInput = { project: this.project, type: this.type, source: this.source, name: this.name,
       note: this.note, branchName: this.branchName, reuse: this.reuseBranch, agent: this.agent, setup: this.runSetup ? 'run' : 'skip' }
@@ -262,7 +262,7 @@ export struct OrcaWorkspaceCreate {
         this.form()
         Row() {
           Button('创建工作区', { type: ButtonType.Normal }).attributeModifier(new OrcaButtonStyle(this.surface, this.color, 44, 15))
-            .width('100%').enabled(this.canCreate()).onClick(() => this.create())
+            .width('100%').enabled(this.canCreate()).onClick(() => this.submitCreate())
         }.width('100%').padding({ left: 14, right: 14, top: 4, bottom: 10 })
       }
       else if (!this.busy && !this.notice) Text('未找到可用项目。').fontColor(this.muted).padding(12)

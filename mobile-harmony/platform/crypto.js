@@ -7,6 +7,11 @@ const base64 = new util.Base64Helper()
 export const AESKeySize = { AES256: 256 }
 export const CryptoDigestAlgorithm = { SHA256: 'SHA-256' }
 export function getRandomBytes(length) { return crypto.createRandom().generateRandomSync(length).data }
+export function getRandomValues(array) {
+  const bytes = getRandomBytes(array.byteLength)
+  new Uint8Array(array.buffer, array.byteOffset, array.byteLength).set(bytes)
+  return array
+}
 export function randomUUID() { return util.generateRandomUUID() }
 
 export async function digest(algorithm, bytes) {

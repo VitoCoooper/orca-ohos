@@ -24,18 +24,24 @@ import { subscribeLiveNotifications } from './notifications.js'
 import { connectionLogStore, recordConnectionClientSessionStart, recordConnectionRevival } from 'orca-upstream/mobile/src/diagnostics/connection/persisted-connection-log-store'
 import { formatConnectionLogHistory } from 'orca-upstream/mobile/src/diagnostics/connection-diagnostics-report'
 import { nativeVoiceSettingsOperations } from 'orca-upstream/mobile/src/settings/native-voice-settings-operations'
+import { dictationShortcutModeSettings } from 'orca-upstream/src/shared/speech/dictation/dictation-shortcut-mode'
 import { readTerminalAutoRestoreFitMs, saveTerminalAutoRestoreFitMs } from 'orca-upstream/mobile/src/terminal/viewport/terminal-auto-restore-fit-state'
+import { updaterStatusRead, updaterCheck, updaterDownload, updaterInstall } from 'orca-upstream/mobile/src/host-screen/identity/updates/host-orca-update-operations'
+import { scrollOffsetForPreviewLine as scrollOffsetForPreviewLineAt, textOffsetForLineColumn } from 'orca-upstream/mobile/src/files/preview/mobile-file-preview-line-column'
 
 export { AGENT_SMART_KEY_STEP_MS, terminalSpecialKeys } from './terminal-shortcuts.js'
-export { fileSearchRows, fileTreeRows } from './workspaces.js'
-export { scrollOffsetForPreviewLine, textOffsetForLineColumn } from 'orca-upstream/mobile/src/files/preview/mobile-file-preview-line-column'
+export { fileSearchRows, fileTreeRows, gitTreeRows } from './workspaces.js'
+export { textOffsetForLineColumn }
+export function scrollOffsetForPreviewLine(line, options) {
+  return scrollOffsetForPreviewLineAt(line, options ?? { topInset: 0, viewportHeight: 19, lineHeight: 19 })
+}
 export { containPanZoomView, getFittedPanZoomView, getPanZoomFitScale, getPanZoomViewOffset,
   panView, zoomViewAt } from 'orca-upstream/src/shared/document-preview/pan-zoom-view'
 export { vibrate } from './device.js'
-export { chatFileMention, insertChatFileMention, botMentionDisplay, draftOffset, shownOffset, draftAfterShownEdit } from './chat.js'
+export { chatFileMention, insertChatFileMention, botMentionDisplay, draftOffset, shownOffset, draftAfterShownEdit, appendNativeChatQuote, formatNativeChatQuote } from './chat.js'
 export { insertGroupMention } from './bot-groups.js'
 export { createTerminalAccessoryRepeatController, TERMINAL_ACCESSORY_REPEAT_DELAY_MS } from 'orca-upstream/mobile/src/terminal/key-input/terminal-accessory-repeat'
-export { readSettings, saveSetting, settingsLocale } from './settings.js'
+export { readSettings, saveSetting, settingsLocale, readNotificationPermission, openNotificationSettings, readNetworkSummary } from './settings.js'
 export { readNotificationLink, subscribeLiveNotifications } from './notifications.js'
 export { markdownBlocks } from './markdown.js'
 export { openWorkspaceOperations, openHomeUsage, homeAgentSections, projectHomeBots, writeHomeAgentActivity }
@@ -113,6 +119,39 @@ export async function pairedHosts() {
   return (await loadHostCatalog()).map(({ id, name, personalName, endpoint, credentialStatus }) => ({
     id, name, personalName: personalName ?? '', endpoint, credentialStatus
   }))
+}
+
+export async function runHostUpdate(client, action) {
+  if (!client || client.getState() !== 'connected') throw new Error('电脑当前未连接。')
+  const policy = { failWhenDisconnected: true, timeoutMs: action === 'check' ? 20000 : 12000 }
+  if (action === 'install') {
+    const reply = await updaterInstall.request(client, undefined, policy)
+    const installed = updaterInstall.interpret(reply)
+    return {
+      appVersion: installed.fromVersion,
+      state: 'downloaded',
+      version: installed.targetVersion,
+      percent: 100,
+      message: '',
+      automatic: true,
+      installing: true,
+      reason: 'available'
+    }
+  }
+  const op = action === 'check' ? updaterCheck : action === 'download' ? updaterDownload : updaterStatusRead
+  const reply = await op.request(client, undefined, policy)
+  const snapshot = op.interpret(reply)
+  const status = snapshot.status
+  return {
+    appVersion: snapshot.appVersion,
+    state: status.state,
+    version: 'version' in status && status.version ? status.version : '',
+    percent: 'percent' in status && Number.isFinite(status.percent) ? Math.round(status.percent) : 0,
+    message: 'message' in status && status.message ? status.message : '',
+    automatic: snapshot.support.automatic,
+    installing: 'installing' in status && status.installing === true,
+    reason: snapshot.support.reason
+  }
 }
 
 export function watchHomeFeed(publish, publishUsage, publishBots) {
@@ -202,6 +241,19 @@ export function watchHomeFeed(publish, publishUsage, publishBots) {
   return {
     refreshUsage(id) { return usageByHost.get(id)?.refresh() },
     automations(id) { return automationsByHost.get(id) },
+    terminalFit(id) {
+      const feed = feeds.get(id)
+      if (!feed || feed.client.getState() !== 'connected') return Promise.reject(new Error('offline'))
+      return readTerminalAutoRestoreFitMs(feed.client)
+    },
+    setTerminalFit(id, ms) {
+      const feed = feeds.get(id)
+      if (!feed || feed.client.getState() !== 'connected') return Promise.reject(new Error('offline'))
+      return saveTerminalAutoRestoreFitMs(feed.client, ms)
+    },
+    hostUpdate(id, action) {
+      return runHostUpdate(feeds.get(id)?.client, action)
+    },
     agents(hosts, options) { return homeAgentSections(hosts, agentViews, options) },
     async refreshAgents() { await Promise.all([...feeds.values()].map((feed) => feed.refresh())) },
     async setAgentActivity(rows, action) {
@@ -302,8 +354,10 @@ export async function openDesktop(context, hostId, callbacks) {
     retry() { client.notifyForeground('focus'); client.probeLivenessNow?.() },
     terminalFit: () => readTerminalAutoRestoreFitMs(client),
     setTerminalFit: (ms) => saveTerminalAutoRestoreFitMs(client, ms),
+    hostUpdate: (action) => runHostUpdate(client, action),
     voice: () => speech.load(),
     setVoiceEnabled: (enabled) => speech.configure({ enabled }),
+    setVoiceMode: (mode) => speech.configure(dictationShortcutModeSettings(mode)),
     voiceModel: (operation, modelId) => operation === 'download' ? speech.download(modelId)
       : operation === 'delete' ? speech.delete(modelId) : speech.configure({ modelId }),
     viewing(worktreeId) {

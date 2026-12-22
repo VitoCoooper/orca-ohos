@@ -1,8 +1,8 @@
 import { showOrcaAlertDialog } from '../theme/OrcaAlertDialog'
 import pasteboard from '@ohos.pasteboard'
-import { ChatAccountUsage, ChatAnswer, ChatAttachment, ChatGoal, ChatImage, ChatMcpRow, ChatMcpView, ChatOption, ChatPrompt, ChatQueueEdit, ChatQueueImage, ChatRow, ChatSession, ChatSnapshot, ChatTool, TerminalTranscriptSession,
+import { ChatAccountUsage, ChatAnswer, ChatAttachment, ChatGoal, ChatImage, ChatMcpRow, ChatMcpView, ChatOption, ChatPrompt, ChatQueueEdit, ChatQueueImage, ChatRow, ChatSession, ChatSnapshot, ChatTool, ChatUsageLimit, formatNativeChatQuote, TerminalTranscriptSession,
   botMentionDisplay, ChatBotMention, chatFileMention, ChatMail, ChatMailDestination, ChatQueuedMessage, ChatSelection, DesktopItem, draftAfterShownEdit,
-  ChatFileTarget, draftOffset, HomeUsageMeter, insertChatFileMention, shownOffset } from '../orca/mobile'
+  ChatFileTarget, draftOffset, HomeUsageMeter, insertChatFileMention, shownOffset, vibrate } from '../orca/mobile'
 import { ORCA_DARK_THEME, OrcaTheme } from '../theme/OrcaTheme'
 import { showOrcaActionSheet } from '../theme/OrcaActionSheet'
 import { OrcaButtonStyle, orcaButton } from '../theme/OrcaButtonStyle'
@@ -64,6 +64,8 @@ export struct OrcaChat {
   @Prop fontFace: string = 'sans-serif'
   @Prop lineHeight: number = 21
   @State private draft: string = ''
+  @State private quotedText: string = ''
+  @State private quoteExpanded: boolean = false
   @State private sending: boolean = false
   @State private sendError: string = ''
   @State private openTools: string[] = []
@@ -77,6 +79,7 @@ export struct OrcaChat {
   private afterAddToMessage: () => void = () => {}
   @State private dictating: boolean = false
   @State private startingVoice: boolean = false
+  @State private voicePreview: string = ''
   @State private showOptions: boolean = false
   @State private optionsBusy: boolean = false
   @State private optionRows: ChatOption[] = []
@@ -116,7 +119,11 @@ export struct OrcaChat {
   @State private usage?: ChatAccountUsage = undefined
   private usageEpoch: number = 0
   onFork: (sessionId: string) => void = () => {}
+  onSwitchAccount: () => void = () => {}
+  onFontSizeChange: (size: number) => void = () => {}
   report: (message: string) => void = () => {}
+  private pinchStartSize: number = 14
+  private pinchLastSize: number = 14
   onLink: (value: string) => void = () => {}
   onFile: (target: ChatFileTarget) => void = () => {}
   onMail: (target: ChatMailDestination) => void = () => {}
@@ -230,6 +237,7 @@ export struct OrcaChat {
     if (this.dictating || this.startingVoice) void (this.chat ?? this.terminalChat)?.dictation.cancel()
     this.dictating = false
     this.startingVoice = false
+    this.voicePreview = ''
   }
 
   private async voice(): Promise<void> {
@@ -237,21 +245,33 @@ export struct OrcaChat {
     if (!chat || !this.foreground || this.startingVoice) return
     const epoch = ++this.voiceEpoch
     this.startingVoice = true
+    this.sendError = ''
     try {
       if (this.dictating) {
-        const text = await chat.dictation.finish()
+        const fallback = this.voicePreview.trim()
+        const text = (await chat.dictation.finish()).trim() || fallback
         if (epoch !== this.voiceEpoch) return
         this.dictating = false
+        this.voicePreview = ''
         if (text) this.changeDraft(this.draft.trimEnd() ? `${this.draft.trimEnd()} ${text}` : text)
-        else this.report('没有识别到文字。')
+        else {
+          this.sendError = '没有识别到文字，请靠近麦克风重试。'
+          this.report('没有识别到文字。')
+        }
       } else {
-        await chat.dictation.start()
+        this.voicePreview = ''
+        await chat.dictation.start((text: string) => {
+          if (epoch === this.voiceEpoch) this.voicePreview = text
+        })
         if (epoch === this.voiceEpoch) this.dictating = true
       }
     } catch (error) {
       if (epoch !== this.voiceEpoch) return
       this.dictating = false
-      this.report((error as Error).message || '无法进行语音转写。')
+      this.voicePreview = ''
+      const message = (error as Error).message || '无法进行语音转写。'
+      this.sendError = message
+      this.report(message)
     } finally { if (epoch === this.voiceEpoch) this.startingVoice = false }
   }
 
@@ -272,6 +292,8 @@ export struct OrcaChat {
     this.draftRevision += 1
     this.openTools = []
     this.draft = ''
+    this.quotedText = ''
+    this.quoteExpanded = false
     this.sending = false
     this.sendError = ''
     this.queueBusy = false
@@ -398,9 +420,20 @@ export struct OrcaChat {
   private queueTray(rows: ChatQueuedMessage[]) {
     Scroll() {
       Column({ space: 6 }) {
-        Row() {
+        Row({ space: 6 }) {
           Text(this.snapshot?.queuePaused ? `队列已暂停 · ${rows.length}` : `排队消息 · ${rows.length}`)
             .fontSize(13).fontColor(this.theme.textSecondary).layoutWeight(1)
+          if (rows.length >= 2 && (this.snapshot?.canSendAllQueue || this.snapshot?.queueSendAllBlock)) {
+            Button('全部发送', { type: ButtonType.Normal })
+              .attributeModifier(new OrcaButtonStyle(
+                this.snapshot?.canSendAllQueue ? this.theme.primaryButtonFg : this.theme.textMuted,
+                this.snapshot?.canSendAllQueue ? this.theme.primaryButtonBg : this.theme.bgRaised,
+                32,
+                13
+              ))
+              .enabled(this.snapshot?.canSendAllQueue === true && !this.queueBusy && !this.sending)
+              .onClick(() => this.queueAction('sendAll'))
+          }
           if (this.snapshot?.queuePaused) Button('恢复队列', { type: ButtonType.Normal })
             .attributeModifier(new OrcaButtonStyle(this.theme.textPrimary, this.theme.bgRaised, 32, 13))
             .enabled(!this.queueBusy && !this.sending).onClick(() => this.queueAction('resume'))
@@ -694,6 +727,7 @@ export struct OrcaChat {
       if (action === 'older') { this.atEnd = false; await (chat ?? terminal)?.older() }
       else if (action === 'stop') await (chat ?? terminal)?.stop()
       else if (action === 'continue') await chat?.continueInterrupted(optionId)
+      else if (action === 'continueLimit') await chat?.continueUsageLimit(optionId)
       else if (prompt && action === 'approve') await (chat ?? terminal)?.approve(prompt.itemId, prompt.revision, optionId)
       else if (prompt && action === 'answer') await (chat ?? terminal)?.answer(prompt.itemId, prompt.revision, answers)
       else if (prompt && action === 'cancelPrompt') await chat?.cancelPrompt(prompt.itemId, prompt.revision, prompt.kind)
@@ -729,10 +763,13 @@ export struct OrcaChat {
       if (!this.snapshot?.canSend || this.sending || (!text.trim() && !this.attachments.length)) return
       this.sending = true
       this.sendError = ''
+      const quote = this.quotedText
+      const outgoing = quote ? `${formatNativeChatQuote(quote)}${text}` : text
       try {
-        const showTerminal = await terminal.send(text, this.attachments.map((file) => file.id))
+        const showTerminal = await terminal.send(outgoing, this.attachments.map((file) => file.id))
         if (epoch === this.paneEpoch && terminal === this.terminalChat) {
           if (revision === this.draftRevision) this.changeDraft('', false)
+          if (quote && this.quotedText === quote) { this.quotedText = ''; this.quoteExpanded = false }
           this.attachments = []
           if (showTerminal && this.foreground) this.onTerminal()
         }
@@ -768,7 +805,8 @@ export struct OrcaChat {
     }
     this.sending = true
     try {
-      const command = text.startsWith('/') ? await chat.command(text, this.attachments.length > 0) : undefined
+      const quote = this.quotedText
+      const command = !quote && text.startsWith('/') ? await chat.command(text, this.attachments.length > 0) : undefined
       if (epoch !== this.paneEpoch || chat !== this.chat) return
       if (command?.handled) {
         if (revision === this.draftRevision && this.draft === text) this.changeDraft('')
@@ -777,9 +815,11 @@ export struct OrcaChat {
         return
       }
       if (revision !== this.draftRevision) return
-      await chat.send(text, this.attachments.map((file) => file.id))
+      const outgoing = quote ? `${formatNativeChatQuote(quote)}${text}` : text
+      await chat.send(outgoing, this.attachments.map((file) => file.id))
       if (epoch === this.paneEpoch && chat === this.chat) {
         if (revision === this.draftRevision && this.draft === text) this.changeDraft('', false)
+        if (quote && this.quotedText === quote) { this.quotedText = ''; this.quoteExpanded = false }
         this.attachments = []
       }
     } catch (error) {
@@ -898,7 +938,9 @@ export struct OrcaChat {
       Row({ space: 6 }) {
         Text('MCP 服务').fontSize(15).fontColor(this.theme.textPrimary).layoutWeight(1)
         if (this.mcpBusy) LoadingProgress().width(18).height(18)
-        this.inlineAction('刷新', !this.mcpBusy, () => this.updateMcp('status'))
+        Button('刷新', { type: ButtonType.Normal })
+          .attributeModifier(new OrcaButtonStyle(this.theme.textPrimary, this.theme.bgRaised, 34, 13))
+          .enabled(!this.mcpBusy).onClick(() => this.updateMcp('status'))
         this.inlineAction('关闭', true, () => this.closeMcp())
       }.width('100%')
       if (this.mcpError) Text(this.mcpError).fontSize(12).fontColor(this.theme.statusRed).width('100%')
@@ -918,8 +960,16 @@ export struct OrcaChat {
               Text(row.detail ? `${this.mcpStatus(row.status)} · ${row.detail}` : this.mcpStatus(row.status))
                 .fontSize(12).fontColor(this.theme.textMuted).width('100%')
               Row({ space: 6 }) {
-                if (row.canSignIn) this.inlineAction('登录', !this.mcpBusy, () => this.updateMcp('signIn', row.id))
-                if (row.canReconnect) this.inlineAction('重连', !this.mcpBusy, () => this.updateMcp('reconnect', row.id))
+                if (row.canSignIn) {
+                  Button('登录', { type: ButtonType.Normal })
+                    .attributeModifier(new OrcaButtonStyle(this.theme.textPrimary, this.theme.bgRaised, 34, 13))
+                    .enabled(!this.mcpBusy).onClick(() => this.updateMcp('signIn', row.id))
+                }
+                if (row.canReconnect) {
+                  Button('重连', { type: ButtonType.Normal })
+                    .attributeModifier(new OrcaButtonStyle(this.theme.textPrimary, this.theme.bgRaised, 34, 13))
+                    .enabled(!this.mcpBusy).onClick(() => this.updateMcp('reconnect', row.id))
+                }
               }.width('100%')
             }.width('100%').padding(6)
           }, (row: ChatMcpRow) => JSON.stringify(row))
@@ -930,9 +980,11 @@ export struct OrcaChat {
           TextInput({ text: this.mcpCallback, placeholder: '粘贴登录后的地址' }).type(InputType.URL)
             .layoutWeight(1).height(36).fontSize(14).fontColor(this.theme.textPrimary).backgroundColor(this.theme.sheetGroup)
             .enabled(!this.mcpBusy).onChange((text: string) => this.mcpCallback = text)
-          this.inlineAction('完成', !this.mcpBusy && !!this.mcpCallback.trim(), () => {
-            this.updateMcp('finishSignIn', this.mcpView?.signIn?.server ?? '', this.mcpCallback.trim())
-          }, true)
+          Button('完成', { type: ButtonType.Normal })
+            .attributeModifier(new OrcaButtonStyle(this.theme.primaryButtonFg, this.theme.primaryButtonBg, 34, 13))
+            .enabled(!this.mcpBusy && !!this.mcpCallback.trim()).onClick(() => {
+              this.updateMcp('finishSignIn', this.mcpView?.signIn?.server ?? '', this.mcpCallback.trim())
+            })
         }.width('100%')
       }
     }.width('100%').padding(10).backgroundColor(this.theme.bgPanel).borderRadius(12)
@@ -979,17 +1031,31 @@ export struct OrcaChat {
         Text(`${goal.tokensUsed.toLocaleString()} tokens · ${Math.floor(goal.timeUsedSeconds / 60)} 分钟`)
           .fontColor(this.theme.textMuted).fontSize(12).width('100%')
         Row({ space: 8 }) {
-          if (goal.editable) this.inlineAction('编辑目标', !this.sending, () => this.editGoal())
-          if (goal.editable && goal.status === 'active') this.inlineAction('暂停', !this.sending, () => this.updateGoal('pause'))
-          if (goal.canResume && ['paused', 'blocked', 'usageLimited', 'budgetLimited'].includes(goal.status)) {
-            this.inlineAction('继续', !this.sending, () => this.updateGoal('resume'))
+          if (goal.editable) {
+            Button('编辑目标', { type: ButtonType.Normal })
+              .attributeModifier(new OrcaButtonStyle(this.theme.textPrimary, this.theme.bgRaised, 34, 13))
+              .enabled(!this.sending).onClick(() => this.editGoal())
           }
-          if (goal.clearable) this.inlineAction('清除', !this.sending, () => {
-            const key = this.sessionKey
-            showOrcaAlertDialog(this.getUIContext(), { message: '清除当前目标？',
-              primaryButton: { value: '取消', action: () => {} },
-              secondaryButton: { value: '清除', action: () => { if (key === this.sessionKey) this.updateGoal('clear') } } })
-          })
+          if (goal.editable && goal.status === 'active') {
+            Button('暂停', { type: ButtonType.Normal })
+              .attributeModifier(new OrcaButtonStyle(this.theme.textPrimary, this.theme.bgRaised, 34, 13))
+              .enabled(!this.sending).onClick(() => this.updateGoal('pause'))
+          }
+          if (goal.canResume && ['paused', 'blocked', 'usageLimited', 'budgetLimited'].includes(goal.status)) {
+            Button('继续', { type: ButtonType.Normal })
+              .attributeModifier(new OrcaButtonStyle(this.theme.textPrimary, this.theme.bgRaised, 34, 13))
+              .enabled(!this.sending).onClick(() => this.updateGoal('resume'))
+          }
+          if (goal.clearable) {
+            Button('清除', { type: ButtonType.Normal })
+              .attributeModifier(new OrcaButtonStyle(this.theme.textPrimary, this.theme.bgRaised, 34, 13))
+              .enabled(!this.sending).onClick(() => {
+                const key = this.sessionKey
+                showOrcaAlertDialog(this.getUIContext(), { message: '清除当前目标？',
+                  primaryButton: { value: '取消', action: () => {} },
+                  secondaryButton: { value: '清除', action: () => { if (key === this.sessionKey) this.updateGoal('clear') } } })
+              })
+          }
         }.width('100%')
       }
     }.width('100%').padding(10).backgroundColor(this.theme.bgPanel).borderRadius(12)
@@ -1207,8 +1273,10 @@ export struct OrcaChat {
             Row({ space: 8 }) {
               Text(row.title).fontSize(15).fontColor(this.color).layoutWeight(1)
               if (row.action) {
-                this.inlineAction(row.action, row.enabled === true && !this.optionsBusy && this.snapshot?.canSend === true,
-                  () => this.readOptions(row))
+                Button(row.action, { type: ButtonType.Normal })
+                  .attributeModifier(new OrcaButtonStyle(this.theme.textPrimary, this.theme.bgRaised, 34, 13))
+                  .enabled(row.enabled === true && !this.optionsBusy && this.snapshot?.canSend === true)
+                  .onClick(() => this.readOptions(row))
               } else if (row.choices.length) {
                 Select(row.choices.map((choice: DesktopItem): SelectOption => ({ value: choice.title })))
                   .selected(row.choices.findIndex((choice: DesktopItem) => choice.id === row.value))
@@ -1227,7 +1295,9 @@ export struct OrcaChat {
         if (this.optionsBusy) LoadingProgress().width(24).height(24)
         else if (this.optionNotice) {
           Text(this.optionNotice).fontColor(this.muted).fontSize(13)
-          this.inlineAction('重试', this.snapshot?.canSend === true, () => this.readOptions())
+          Button('重试', { type: ButtonType.Normal })
+            .attributeModifier(new OrcaButtonStyle(this.theme.textPrimary, this.theme.bgRaised, 34, 13))
+            .enabled(this.snapshot?.canSend === true).onClick(() => this.readOptions())
         }
         else if (!this.optionRows.length) Text('这个 Agent 没有返回可配置选项。').fontColor(this.muted).fontSize(13)
       }.width('100%').padding({ left: 16, right: 16, bottom: 16 }).alignItems(HorizontalAlign.Start)
@@ -1372,6 +1442,153 @@ export struct OrcaChat {
     }, (event: ChatRow) => event.id)
   }
 
+  private copyMessageText(text: string): void {
+    if (!text) return
+    pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text))
+      .then(() => { this.report('已复制消息') })
+      .catch(() => { this.report('无法复制消息，请重试。') })
+  }
+
+  private quoteMessageText(text: string): void {
+    const trimmed = text.trim()
+    if (!trimmed) return
+    vibrate('selection')
+    this.quotedText = trimmed
+    this.quoteExpanded = false
+  }
+
+  private clearQuote(): void {
+    this.quotedText = ''
+    this.quoteExpanded = false
+  }
+
+  @Builder
+  quoteBlock() {
+    if (this.quotedText) {
+      Row({ space: 8 }) {
+        Column()
+          .width(3)
+          .height(this.quoteExpanded ? 96 : 36)
+          .borderRadius(2)
+          .backgroundColor(this.theme.accentBlue)
+        Column({ space: 2 }) {
+          Text('引用')
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.theme.textMuted)
+          Text(this.quoteExpanded ? this.quotedText : this.quotedText.replace(/\s+/g, ' '))
+            .fontSize(13)
+            .fontColor(this.theme.textSecondary)
+            .maxLines(this.quoteExpanded ? 12 : 2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+        .onClick(() => { this.quoteExpanded = !this.quoteExpanded })
+        Button({ type: ButtonType.Normal }) {
+          SymbolGlyph($r('sys.symbol.xmark')).fontSize(13).fontColor([this.theme.textMuted])
+        }
+        .width(28)
+        .height(28)
+        .backgroundColor(Color.Transparent)
+        .accessibilityText('取消引用')
+        .onClick(() => this.clearQuote())
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: 10, right: 6, top: 8, bottom: 8 })
+      .borderRadius(10)
+      .backgroundColor(this.theme.chatPanel)
+      .border({ width: 0.5, color: this.theme.inputBorder })
+    }
+  }
+
+  private usageLimitMeta(limit: ChatUsageLimit): string {
+    const parts: string[] = []
+    if (limit.limitedAccount) parts.push(`${limit.limitedAccount} 额度已耗尽`)
+    const shownAt = limit.autoContinue || limit.limitedAccount ? (limit.continueAt || limit.resetsAt) : limit.resetsAt
+    if (shownAt > 0) {
+      if (Date.now() >= shownAt) parts.push('已到重置时间')
+      else {
+        const d = new Date(shownAt)
+        const hh = `${d.getHours()}`.padStart(2, '0')
+        const mm = `${d.getMinutes()}`.padStart(2, '0')
+        parts.push(`预计 ${hh}:${mm} 重置`)
+      }
+    }
+    if (limit.autoContinue === 'scheduled') parts.push('自动续跑已安排')
+    else if (limit.autoContinue === 'cancelled') parts.push('已取消自动续跑')
+    return parts.join(' · ')
+  }
+
+  private canContinueUsageLimitNow(limit: ChatUsageLimit): boolean {
+    if (!limit.resetsAt) return true
+    const targetAt = limit.limitedAccount && limit.continueAt > 0
+      ? limit.continueAt
+      : (limit.continueAt > 0 ? Math.min(limit.resetsAt, limit.continueAt) : limit.resetsAt)
+    return Date.now() >= targetAt
+  }
+
+  @Builder
+  usageLimitBanner() {
+    if (this.snapshot?.usageLimit) {
+      Column({ space: 8 }) {
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.exclamationmark_triangle')).fontSize(16)
+            .fontColor([this.canContinueUsageLimitNow(this.snapshot.usageLimit) ? this.theme.textMuted : this.theme.statusAmber])
+          Column({ space: 2 }) {
+            Text('已达到用量限制').fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.theme.textPrimary)
+            if (this.usageLimitMeta(this.snapshot.usageLimit)) {
+              Text(this.usageLimitMeta(this.snapshot.usageLimit)).fontSize(12).fontColor(this.theme.textSecondary)
+                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        }.width('100%')
+        if (this.canContinueUsageLimitNow(this.snapshot.usageLimit) || this.snapshot.usageLimit.canSwitchAccount) {
+          Row({ space: 8 }) {
+            if (this.canContinueUsageLimitNow(this.snapshot.usageLimit)) {
+              Button('继续', { type: ButtonType.Normal })
+                .attributeModifier(new OrcaButtonStyle(this.theme.primaryButtonFg, this.theme.primaryButtonBg, 32, 13))
+                .enabled(!this.sending)
+                .onClick(() => {
+                  const id = this.snapshot?.usageLimit?.turnItemId ?? ''
+                  if (id) this.operate('continueLimit', undefined, id)
+                })
+            }
+            if (this.snapshot.usageLimit.canSwitchAccount) {
+              Button('切换账号', { type: ButtonType.Normal })
+                .attributeModifier(new OrcaButtonStyle(this.theme.textPrimary, this.theme.bgRaised, 32, 13))
+                .enabled(!this.sending).onClick(() => this.onSwitchAccount())
+            }
+          }.width('100%')
+        }
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+      .borderRadius(12)
+      .backgroundColor(this.theme.chatPanel)
+      .border({ width: 0.5, color: this.theme.inputBorder })
+    }
+  }
+
+  private openMessageActions(row: ChatRow): void {
+    const sheets: SheetInfo[] = []
+    if (row.text) {
+      sheets.push({ title: '复制文本', action: () => this.copyMessageText(row.text) })
+    }
+    if (row.text && this.snapshot?.canSend === true && !this.sending) {
+      sheets.push({ title: '引用回复', action: () => this.quoteMessageText(row.text) })
+    }
+    if (row.role === 'user' && row.text && this.snapshot?.canSend === true && !this.sending) {
+      sheets.push({ title: '填回输入框', action: () => { this.changeDraft(row.text) } })
+    }
+    if (row.canFork && !this.sending) {
+      sheets.push({ title: '从此回复分叉', action: () => this.fork(row.id) })
+    }
+    if (!sheets.length) return
+    showOrcaActionSheet(this.getUIContext(), { title: row.role === 'user' ? '消息' : '回复', message: '', sheets }, this.theme)
+  }
+
   @Builder
   message(row: ChatRow) {
     Column({ space: 5 }) {
@@ -1382,9 +1599,21 @@ export struct OrcaChat {
           .fontSize(12).height(28).onClick(() => this.toggleTool(row.id))
         if (this.openTools.includes(row.id)) this.earlierEvents(row)
       }
-      if (row.canFork) {
-        Button('从此回复分叉', { type: ButtonType.Normal }).fontSize(12).fontColor(this.theme.textSecondary)
-          .backgroundColor(Color.Transparent).padding(4).enabled(!this.sending).onClick(() => this.fork(row.id))
+      if (row.canFork || (row.role === 'assistant' && row.text)) {
+        Row({ space: 12 }) {
+          if (row.text) {
+            Button('复制', { type: ButtonType.Normal }).fontSize(12).fontColor(this.theme.textMuted)
+              .backgroundColor(Color.Transparent).padding(4).onClick(() => this.copyMessageText(row.text))
+          }
+          if (row.text && this.snapshot?.canSend === true) {
+            Button('引用', { type: ButtonType.Normal }).fontSize(12).fontColor(this.theme.textMuted)
+              .backgroundColor(Color.Transparent).padding(4).enabled(!this.sending).onClick(() => this.quoteMessageText(row.text))
+          }
+          if (row.canFork) {
+            Button('从此回复分叉', { type: ButtonType.Normal }).fontSize(12).fontColor(this.theme.textSecondary)
+              .backgroundColor(Color.Transparent).padding(4).enabled(!this.sending).onClick(() => this.fork(row.id))
+          }
+        }
       }
     }
     .alignItems(HorizontalAlign.Start)
@@ -1392,6 +1621,7 @@ export struct OrcaChat {
     .borderRadius(16)
     .backgroundColor(row.role === 'user' ? this.theme.chatUserSurface : Color.Transparent)
     .border(row.role === 'user' ? { width: 0.5, color: this.theme.chatUserBorder } : { width: 0 })
+    .gesture(LongPressGesture().onAction(() => this.openMessageActions(row)))
   }
 
   build() {
@@ -1468,6 +1698,23 @@ export struct OrcaChat {
             .align(Alignment.Center).width('100%').height('100%').textAlign(TextAlign.Center)
         }
       }.width('100%').layoutWeight(1)
+        .priorityGesture(
+          PinchGesture({ fingers: 2 })
+            .onActionStart(() => {
+              this.pinchStartSize = this.fontSize
+              this.pinchLastSize = this.fontSize
+            })
+            .onActionUpdate((event: GestureEvent) => {
+              const next = Math.min(28, Math.max(11, Math.round(this.pinchStartSize * event.scale)))
+              if (next !== this.pinchLastSize) {
+                this.pinchLastSize = next
+                this.fontSize = next
+              }
+            })
+            .onActionEnd(() => {
+              this.onFontSizeChange(this.pinchLastSize)
+            })
+        )
       if (this.snapshot?.prompt) {
         OrcaChatPrompt({ prompt: this.snapshot.prompt, scope: this.sessionKey, busy: this.sending, color: this.color,
           muted: this.muted, surface: this.surface, onApprove: (prompt, option) => this.operate('approve', prompt, option),
@@ -1512,12 +1759,22 @@ export struct OrcaChat {
             }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
           }
           Row({ space: 6 }) {
-            if (this.canEditQueueImages) this.inlineAction('添加图片', !this.queueBusy && this.snapshot?.canSend === true, () => this.chooseQueueImage())
+            if (this.canEditQueueImages) {
+              Button('添加图片', { type: ButtonType.Normal })
+                .attributeModifier(new OrcaButtonStyle(this.theme.textPrimary, this.theme.bgRaised, 34, 13))
+                .enabled(!this.queueBusy && this.snapshot?.canSend === true).onClick(() => this.chooseQueueImage())
+            }
             Blank()
-            this.inlineAction('取消', !this.queueBusy, () => this.closeQueueEdit())
-            this.inlineAction('保存', !this.queueBusy && this.snapshot?.canSend === true, () => this.saveQueueEdit(), true)
+            Button('取消', { type: ButtonType.Normal })
+              .attributeModifier(new OrcaButtonStyle(this.theme.textPrimary, this.theme.bgRaised, 34, 13))
+              .enabled(!this.queueBusy).onClick(() => this.closeQueueEdit())
+            Button('保存', { type: ButtonType.Normal })
+              .attributeModifier(new OrcaButtonStyle(this.theme.primaryButtonFg, this.theme.primaryButtonBg, 34, 13))
+              .enabled(!this.queueBusy && this.snapshot?.canSend === true).onClick(() => this.saveQueueEdit())
           }.width('100%')
         } else if (this.snapshot?.queue?.length) this.queueTray(this.snapshot.queue)
+        if (this.snapshot?.usageLimit) this.usageLimitBanner()
+        if (this.quotedText) this.quoteBlock()
         if (this.mcpOpen) this.mcpTray()
         if (this.goalEditing) {
           TextArea({ text: this.goalDraft, placeholder: '输入会话目标' }).fontColor(this.theme.textPrimary)
@@ -1525,13 +1782,49 @@ export struct OrcaChat {
             .onChange((value: string) => this.goalDraft = value)
           Row({ space: 8 }) {
             Blank()
-            this.inlineAction('取消', !this.sending, () => this.goalEditing = false)
-            this.inlineAction('设定目标', !this.sending && !!this.goalDraft.trim() && this.snapshot?.canSetGoal === true,
-              () => this.updateGoal('set'), true)
+            Button('取消', { type: ButtonType.Normal })
+              .attributeModifier(new OrcaButtonStyle(this.theme.textPrimary, this.theme.bgRaised, 34, 13))
+              .enabled(!this.sending).onClick(() => this.goalEditing = false)
+            Button('设定目标', { type: ButtonType.Normal })
+              .attributeModifier(new OrcaButtonStyle(this.theme.primaryButtonFg, this.theme.primaryButtonBg, 34, 13))
+              .enabled(!this.sending && !!this.goalDraft.trim() && this.snapshot?.canSetGoal === true)
+              .onClick(() => this.updateGoal('set'))
           }.width('100%')
         } else if (this.snapshot?.goal) this.goalStrip(this.snapshot.goal)
         if (!this.queueEditing && (this.commandsOpenedFromSheet || this.isCommandMenu(this.draft))) this.commandMenu()
         else if (!this.queueEditing && this.fileQuery !== null) this.fileMenu()
+        if (this.dictating || this.startingVoice) {
+          Row({ space: 8 }) {
+            if (this.startingVoice) {
+              LoadingProgress().width(14).height(14).color(this.theme.accentBlue)
+            } else {
+              Row()
+                .width(8)
+                .height(8)
+                .borderRadius(4)
+                .backgroundColor(this.theme.statusRed)
+            }
+            Text(this.voicePreview
+              ? this.voicePreview
+              : (this.startingVoice ? '正在启动语音识别…' : '正在聆听，说完点右侧 ✓ 结束'))
+              .fontSize(13)
+              .fontColor(this.voicePreview ? this.theme.textPrimary : this.theme.textSecondary)
+              .maxLines(3)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+            Text('取消')
+              .fontSize(12.5)
+              .fontColor(this.theme.textMuted)
+              .padding({ left: 6, right: 4, top: 2, bottom: 2 })
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .onClick(() => this.cancelVoice())
+          }
+          .width('100%')
+          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+          .borderRadius(10)
+          .backgroundColor(this.theme.bgPanel)
+          .alignItems(VerticalAlign.Center)
+        }
         if (this.sendError) {
           Text(this.sendError).fontSize(12).fontColor(this.theme.statusRed).width('100%')
         }

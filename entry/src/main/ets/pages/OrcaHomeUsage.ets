@@ -166,7 +166,7 @@ export struct OrcaHomeUsage {
         Column({ space: 14 }) {
           if (this.host) {
             Row({ space: 6 }) {
-              Circle().width(7).height(7).fill(this.view() && this.view()?.state !== 'offline' ?
+              Row().width(7).height(7).borderRadius(4).backgroundColor(this.view() && this.view()?.state !== 'offline' ?
                 this.theme.statusGreen : this.theme.textMuted)
               Text(this.host.name).fontSize(14).fontColor(this.theme.textSecondary).maxLines(1)
               if (this.canPick) SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(14).fontColor([this.theme.textSecondary])

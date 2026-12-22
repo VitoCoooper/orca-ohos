@@ -144,9 +144,23 @@ export interface HomeAgentList { anyLive: boolean; sections: HomeAgentSection[] 
 export function loadAgentListView(): Promise<HomeAgentView>
 export function saveAgentListView(view: HomeAgentView): Promise<void>
 
+export interface HostUpdateStatus {
+  appVersion: string
+  state: string
+  version: string
+  percent: number
+  message: string
+  automatic: boolean
+  installing: boolean
+  reason: string
+}
+
 export interface HomeFeedSession {
   refreshUsage(id: string): void
   automations(id: string): HomeAutomationSession | undefined
+  terminalFit(id: string): Promise<number | null>
+  setTerminalFit(id: string, ms: number | null): Promise<number | null>
+  hostUpdate(id: string, action: string): Promise<HostUpdateStatus>
   agents(hosts: PairedHost[], options: HomeAgentOptions): HomeAgentList
   refreshAgents(): Promise<void>
   setAgentActivity(rows: HomeAgentRow[], action: string): Promise<void>
@@ -405,14 +419,20 @@ export interface ChatMentionSpan { start: number; end: number; shownStart: numbe
 export interface ChatMentionDisplay { text: string; spans: ChatMentionSpan[] }
 export interface ChatSelection { start: number; end: number }
 export function botMentionDisplay(text: string): ChatMentionDisplay
+export function formatNativeChatQuote(text: string): string
+export function appendNativeChatQuote(draft: string, quote: string): string
 export function draftOffset(display: ChatMentionDisplay, position: number, before?: boolean): number
 export function shownOffset(display: ChatMentionDisplay, position: number): number
 export function draftAfterShownEdit(source: string, display: ChatMentionDisplay, next: string, selection: ChatSelection): { draft: string; caret: number }
-export interface DictationSession { start(): Promise<void>; finish(): Promise<string>; cancel(): Promise<void> }
+export interface DictationSession { start(onPartial?: (text: string) => void): Promise<void>; finish(): Promise<string>; cancel(): Promise<void> }
 export interface ChatGoal { objective: string; status: string; tokensUsed: number; timeUsedSeconds: number; editable: boolean; clearable: boolean; canResume: boolean }
 export interface ChatQueueImage extends ChatImage { id: string }
 export interface ChatQueueEdit { text: string; canEditImages: boolean; images: ChatQueueImage[] }
 export interface ChatQueuedMessage { id: string; text: string; images: ChatImage[]; hold: string; canSend: boolean; steer: boolean; canEdit: boolean }
+export interface ChatUsageLimit {
+  turnItemId: string; resetsAt: number; continueAt: number; limitedAccount: string
+  autoContinue: string; canSwitchAccount: boolean
+}
 export interface ChatSnapshot {
   items: ChatRow[]; canSend: boolean; working: boolean; hasOlder: boolean; canFork: boolean; prompt: ChatPrompt | null
   readError: string
@@ -421,6 +441,8 @@ export interface ChatSnapshot {
   fileRevision?: number
   canSetGoal?: boolean; goal?: ChatGoal | null; canUseMcp?: boolean; canReadUsage?: boolean
   queue?: ChatQueuedMessage[]; queuePaused?: boolean; canMoveQueue?: boolean
+  canSendAllQueue?: boolean; queueSendAllBlock?: string
+  usageLimit?: ChatUsageLimit | null
 }
 export interface TerminalTranscriptSession {
   updateTab(tab?: SessionTab): void
@@ -497,6 +519,7 @@ export interface ChatSession {
   cancelPrompt(id: string, revision: number, kind: string): Promise<void>
   stop(): Promise<void>
   continueInterrupted(turnItemId: string): Promise<void>
+  continueUsageLimit(turnItemId: string): Promise<void>
   older(): Promise<void>
   fork(itemId: string): Promise<string>
   options(): Promise<ChatOption[]>
@@ -514,9 +537,13 @@ export interface FileDirectoryState extends DirectoryPage { loading: boolean; er
 export interface FileTreeRow extends FileRowDisplay {
   id: string; depth: number; kind: string; error: string; loaded: number; total: number; entryCount: number
 }
+export interface PickedUploadFile { id: string; name: string; byteLength: number }
+export interface FileUploadOutcome { status: string; path: string; copyName: string; message: string }
+export interface GitTreeRow { id: string; kind: string; path: string; name: string; depth: number; count: number; collapsed: boolean; entry?: GitEntry }
 export function vibrate(kind: string): void
 export function fileTreeRows(folders: Map<string, FileDirectoryState>, expanded: string[]): FileTreeRow[]
 export function fileSearchRows(folders: Map<string, FileDirectoryState>, query: string, remote: FileSearchResult[]): FileSearchResult[]
+export function gitTreeRows(entries: GitEntry[], collapsedDirs: string[]): GitTreeRow[]
 export interface FilePreview { content: string; uri: string; mimeType?: string; vector?: boolean; truncated: boolean; version: string }
 export interface PanZoomSize { width: number; height: number }
 export interface PanZoomPoint { x: number; y: number }
@@ -602,9 +629,12 @@ export interface GitHistorySession {
 
 export interface GitSnapshot {
   branch?: string; head?: string; entries: GitEntry[]; readError?: string; upstreamStatus?: GitUpstreamStatus
-  conflictOperation?: string; didHitLimit?: boolean
+  conflictOperation?: string; didHitLimit?: boolean; shouldForcePush?: boolean
 }
-export interface GitUpstreamStatus { upstreamName?: string }
+export interface GitUpstreamStatus {
+  hasUpstream?: boolean; ahead?: number; behind?: number; upstreamName?: string
+  hasConfiguredPushTarget?: boolean; behindCommitsArePatchEquivalent?: boolean
+}
 export interface PullRequestFile { path: string; status: string; viewed: string; canView: boolean; added: number; removed: number }
 export interface PullRequestDiffLine { text: string; kind: string; oldLine: number; newLine: number; commentable: boolean }
 export interface PullRequestDiff { lines: PullRequestDiffLine[]; message: string }
@@ -1009,6 +1039,10 @@ export interface DesktopConnection {
   mediaType(path: string): string
   media(workspace: WorkspaceRow, path: string, action: string, mimeType?: string): Promise<void>
   cancelMedia(): Promise<void>
+  canUploadFiles(workspace: WorkspaceRow): Promise<boolean>
+  pickFilesToUpload(): Promise<PickedUploadFile[]>
+  uploadPickedFile(workspace: WorkspaceRow, uploadId: string, parent: string, keepBoth: boolean, onProgress?: (sentBytes: number) => void): Promise<FileUploadOutcome>
+  releasePickedFile(uploadId: string): Promise<void>
   git(workspace: WorkspaceRow): Promise<GitSnapshot>
   localBranches(workspace: WorkspaceRow): Promise<DesktopItem[]>
   checkoutBranch(workspace: WorkspaceRow, snapshot: GitSnapshot, branch: string): Promise<void>
@@ -1023,7 +1057,7 @@ export interface DesktopConnection {
   canGenerateCommitMessage(workspace: WorkspaceRow): Promise<boolean>
   generateCommitMessage(workspace: WorkspaceRow): Promise<string>
   cancelCommitMessage(workspace: WorkspaceRow): Promise<void>
-  syncGit(workspace: WorkspaceRow, push: boolean): Promise<void>
+  syncGit(workspace: WorkspaceRow, action: boolean | string): Promise<void>
   diff(workspace: WorkspaceRow, entry: GitEntry): Promise<string>
   reviewCreate(workspace: WorkspaceRow): ReviewCreateSession
   history(workspace: WorkspaceRow): GitHistorySession
@@ -1043,8 +1077,10 @@ export interface DesktopConnection {
   viewing(worktreeId: string): void
   terminalFit(): Promise<number | null>
   setTerminalFit(ms: number | null): Promise<number | null>
+  hostUpdate(action: string): Promise<HostUpdateStatus>
   voice(): Promise<VoiceSetup>
   setVoiceEnabled(enabled: boolean): Promise<void>
+  setVoiceMode(mode: string): Promise<void>
   voiceModel(operation: string, modelId: string): Promise<void>
   setForeground(active: boolean): void
   dispose(): void
@@ -1059,8 +1095,16 @@ export interface VoiceModel {
 
 export interface VoiceSetup {
   enabled?: boolean
+  dictationMode?: string
+  dictationHoldToRecord?: boolean
   selectedModelId?: string
   models: VoiceModel[]
+}
+
+export interface NetworkSummary {
+  type: string
+  isConnected: boolean
+  ip: string
 }
 
 export interface TerminalFont {
@@ -1107,7 +1151,10 @@ export interface MobileSettings {
   split: string
   browser: string
   chat: ChatText
+  chatCustom?: boolean
   defaultSessionView: string
+  dictationEngine?: string
+  nativeSpeechAvailable?: boolean
   notifications: boolean
   delivery: NotificationDelivery
 }
@@ -1144,5 +1191,8 @@ export function setAppForeground(active: boolean): void
 export function readSettings(): Promise<MobileSettings>
 export function saveSetting(context: common.UIAbilityContext, key: string, value: string): Promise<void>
 export function settingsLocale(value: string): string
+export function readNotificationPermission(): Promise<boolean>
+export function openNotificationSettings(context: common.UIAbilityContext): Promise<void>
+export function readNetworkSummary(): Promise<NetworkSummary>
 export function readConnectionLog(id: string): Promise<string>
 export function readNotificationLink(value: string): NotificationDestination | null

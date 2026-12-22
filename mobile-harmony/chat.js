@@ -67,6 +67,13 @@ import { nativeChatFileSearchRead } from 'orca-upstream/mobile/src/files/explore
 import { withFolderPaths } from 'orca-upstream/src/shared/quick-open/quick-open-folder-paths'
 import { getPreparedQuickOpenFiles, rankQuickOpenFiles } from 'orca-upstream/src/shared/quick-open/quick-open-path-search'
 import { projectQueuedMessageCards, queuedMessageCardSteers } from 'orca-upstream/src/shared/agent-session/view/structured-agent-session-queued-cards'
+import {
+  QUEUE_BATCH_METHOD,
+  createQueueBatchOffer,
+  queueBatchAttempt,
+  queueBatchClientBlock,
+  queueBatchLive
+} from 'orca-upstream/src/shared/agent-session/view/structured-agent-session-queue-batch'
 import { queuedEditInput, queuedEditKeptImages, queuedEditTextForKeptImages, queuedMessageEditableText, queuedMessageWithEdit } from 'orca-upstream/src/shared/native-chat/input/queued-messages/queued-message-edit'
 import { agentSessionSendBodyFingerprint, pickedSkillsInText } from 'orca-upstream/src/shared/agent-session/requests/structured-agent-session-send-mutation'
 import { startMobileQueuedEditLease } from 'orca-upstream/mobile/src/session/native-chat/input/queued-messages/mobile-queued-message-edit-lease'
@@ -81,6 +88,16 @@ import { BOTS_MOBILE_RUNTIME_CAPABILITY, BOTS_CHAT_MENTIONS_RUNTIME_CAPABILITY }
 import { botMentionChatsMatching, botMentionOffersChat, botMentionToken } from 'orca-upstream/src/shared/bots/bot-mention-context'
 import { nativeChatRoomNameMatches, rankNativeChatRoomMembers } from 'orca-upstream/src/shared/native-chat/input/native-chat-room-mentions'
 import { WEBHOOK_HOOK_ID_PATTERN } from 'orca-upstream/src/shared/connector-webhook-contract'
+import { appendNativeChatQuote, formatNativeChatQuote } from 'orca-upstream/src/shared/native-chat/input/quotes/native-chat-quote-selection'
+import { latestNativeChatUsageLimitCut, NATIVE_CHAT_USAGE_LIMIT_CONTINUE_MESSAGE } from 'orca-upstream/src/shared/native-chat/transcript/continuation/native-chat-usage-limit-cut'
+import {
+  nativeChatUsageLimitAutoContinueKind,
+  usageLimitContinueAtForCut,
+  usageLimitContinueResetForCut,
+  usageLimitContinueStateForCut,
+  usageLimitLimitedAccountForCut
+} from 'orca-upstream/src/shared/native-chat/transcript/continuation/native-chat-usage-limit-auto-continue'
+export { appendNativeChatQuote, formatNativeChatQuote }
 import { botHomeWorktreeId } from 'orca-upstream/mobile/src/bots/host-bots-read'
 import { AGENT_SESSION_PHONE_CONTINUE_INTERRUPTED_RUNTIME_CAPABILITY } from 'orca-upstream/src/shared/agent-session/lifecycle/stopping/agent-session-continue-interrupted-capability'
 import { latestNativeChatOrcaStopCut, orcaStopCauseOfRow } from 'orca-upstream/src/shared/native-chat/transcript/continuation/native-chat-orca-stop-cut'
@@ -238,6 +255,12 @@ export function createStructuredChat(client, sessionId, worktreeId, agent, devic
   let confirmed = false
   let receivedLive = false
   const waitingMail = createWaitingAgentMailRows()
+  const queueBatchOffer = createQueueBatchOffer()
+  let lastQueueBatchOffer
+  let queueBatchAttemptState = null
+  let lastUsageLimitFeed
+  let usageLimitProbeKey = ''
+  let usageLimitAnswer = null
   let mailTargets = new Map()
   let launchDirectory = ''
   let stopFileStatus
@@ -368,16 +391,55 @@ export function createStructuredChat(client, sessionId, worktreeId, agent, devic
         hold: row.hold, canSend: !row.waitsForAgent, steer: working && queuedMessageCardSteers(row),
         canEdit: hostSupport.queuedMessageEdit === true && !row.notEditable
       }))
+      const liveBatch = queueBatchLive(hostSupport.queueBatchLive === true, runningStructuredAgentSessionTurnId(state), false)
+      const batchBlock = queueBatchClientBlock({
+        stopping: false,
+        prompt: prompt !== null,
+        editing: Boolean(queueEdit),
+        working: working && !liveBatch,
+        unavailable: !available
+      })
+      lastQueueBatchOffer = hostSupport.queueBatch === true && cards.length >= 2
+        ? queueBatchOffer(state.queuedMessages, cards, batchBlock, liveBatch)
+        : queueBatchOffer.clear()
       const report = goalReport()
       const goal = report?.goal ? { ...report.goal, editable: available && goalWritable && report.hostChanges,
         clearable: available && (report.hostChanges ? goalWritable : !runningStructuredAgentSessionTurnId(state)),
         canResume: available && (report.hostChanges ? goalWritable : agentResumesGoal && !runningStructuredAgentSessionTurnId(state)) } : null
+      const limitCut = available && !working
+        ? latestNativeChatUsageLimitCut(state.items, state.submissions, undefined, state.latestTurn)
+        : null
+      if (limitCut) probeUsageLimit(limitCut.turnItemId)
+      const feedLimit = limitCut && hostSupport.statusFeed === true && hostSupport.usageLimitAutoContinue
+        ? mobileStructuredSessionStatusFeed(client).getSnapshot().get(sessionId)?.usageLimitContinue
+        : undefined
+      const resolvedReset = limitCut
+        ? (feedLimit ? usageLimitContinueResetForCut(feedLimit, limitCut) : limitCut.resetsAt)
+        : undefined
+      const limitWithReset = limitCut && resolvedReset !== limitCut.resetsAt ? { ...limitCut, resetsAt: resolvedReset } : limitCut
+      const limitState = limitWithReset && feedLimit ? usageLimitContinueStateForCut(feedLimit, limitWithReset) : undefined
+      const limitKind = nativeChatUsageLimitAutoContinueKind(limitState, { schedulable: true, localHost: false })
+      const limitContinueAt = limitWithReset && feedLimit ? usageLimitContinueAtForCut(feedLimit, limitWithReset) : undefined
+      const limitedAccount = limitWithReset && feedLimit ? usageLimitLimitedAccountForCut(feedLimit, limitWithReset) : undefined
+      const usageLimit = limitWithReset ? {
+        turnItemId: limitWithReset.turnItemId,
+        resetsAt: typeof limitWithReset.resetsAt === 'number' && Number.isFinite(limitWithReset.resetsAt) ? limitWithReset.resetsAt : 0,
+        continueAt: typeof limitContinueAt === 'number' && Number.isFinite(limitContinueAt) ? limitContinueAt : 0,
+        limitedAccount: limitedAccount ?? '',
+        autoContinue: limitKind === 'off' ? '' : limitKind,
+        canSwitchAccount: usageLimitAnswer?.turnItemId === limitWithReset.turnItemId
+          ? (usageLimitAnswer.canSwitch || usageLimitAnswer.canSwitchAntigravity)
+          : (goalOptions?.canSwitchAccount === true || goalOptions?.canSwitchAntigravityAccount === true)
+      } : null
       publish({ items, canSend: available, readError, working, fileRevision, cachedAt: cached && !revoked?.() ? cached.savedAt : 0,
         queue, queuePaused: available && !!state.queuePause,
         canMoveQueue: available && hostSupport.queuedMessageReorder === true,
+        canSendAllQueue: Boolean(lastQueueBatchOffer?.buildBatch),
+        queueSendAllBlock: lastQueueBatchOffer?.block ?? '',
         hasOlder: available && state.hasOlder, canFork: available && forkCapability?.kind === 'known',
         canSetGoal: available && goalWritable && report?.hostChanges === true, goal,
         canUseMcp: available && mcpOffered, canReadUsage: available && canReadUsage,
+        usageLimit,
         prompt })
     }
   }
@@ -445,6 +507,29 @@ export function createStructuredChat(client, sessionId, worktreeId, agent, devic
       support: goalOptions?.threadGoal, reported: goalOptions?.reportedThreadGoal })
   }
 
+  function probeUsageLimit(turnItemId) {
+    const key = `${turnItemId}:${state.cursor?.sequence ?? ''}:${client.getGeneration()}`
+    if (usageLimitProbeKey === key || closed || client.getState() !== 'connected') return
+    usageLimitProbeKey = key
+    const generation = client.getGeneration()
+    callAgentSession(client, 'agentSession.options', { sessionId }, 6000, { failWhenDisconnected: true }).then(
+      (result) => {
+        if (closed || usageLimitProbeKey !== key || client.getGeneration() !== generation) return
+        usageLimitAnswer = {
+          turnItemId,
+          canSwitch: result?.canSwitchAccount === true,
+          canSwitchAntigravity: result?.canSwitchAntigravityAccount === true
+        }
+        schedule()
+      },
+      () => {
+        if (closed || usageLimitProbeKey !== key || client.getGeneration() !== generation) return
+        usageLimitAnswer = { turnItemId, canSwitch: false, canSwitchAntigravity: false }
+        schedule()
+      }
+    )
+  }
+
   function probeGoal() {
     if (goalProbe) return goalProbe
     const generation = client.getGeneration()
@@ -464,10 +549,16 @@ export function createStructuredChat(client, sessionId, worktreeId, agent, devic
         const feed = mobileStructuredSessionStatusFeed(client)
         const refresh = () => {
           if (client.getState() !== 'connected') return
-          const folder = feed.getSnapshot().get(sessionId)?.launchDirectory ?? ''
-          if (launchDirectory === folder) return
-          launchDirectory = folder
-          fileRevision += 1
+          const snap = feed.getSnapshot().get(sessionId)
+          const folder = snap?.launchDirectory ?? ''
+          const nextLimit = snap?.usageLimitContinue
+          const changed = launchDirectory !== folder || lastUsageLimitFeed !== nextLimit
+          if (!changed) return
+          if (launchDirectory !== folder) {
+            launchDirectory = folder
+            fileRevision += 1
+          }
+          lastUsageLimitFeed = nextLimit
           schedule()
         }
         stopFileStatus = feed.subscribe(refresh)
@@ -666,7 +757,7 @@ export function createStructuredChat(client, sessionId, worktreeId, agent, devic
     return { card, view: projectSetupChoice(card, reading.run), policy, current }
   }
 
-  async function mutate(method, fingerprintMethod, fields, guard) {
+  async function mutate(method, fingerprintMethod, fields, guard, clientOperationId) {
     const expectedRuntimeFence = fence()
     const port = guard ? { sendRequest: (method, params, options) => client.sendRequest(method, params, {
       ...options, failWhenDisconnected: true, beforeSend: () => {
@@ -676,7 +767,7 @@ export function createStructuredChat(client, sessionId, worktreeId, agent, devic
       }
     }) } : client
     const result = await requestStructuredAgentSessionMutation({ client: port, method, fingerprintMethod, sessionId,
-      expectedRuntimeFence, fields })
+      expectedRuntimeFence, fields, ...(clientOperationId ? { clientOperationId } : {}) })
     if (result.status !== 'accepted') {
       throw new Error(result.status === 'unknown' ? '桌面未确认，请先核对对话再重试。' : result.message)
     }
@@ -979,10 +1070,30 @@ export function createStructuredChat(client, sessionId, worktreeId, agent, devic
       if (changingQueue || queueEdit) throw new Error('正在处理排队消息。')
       const cards = queueCards()
       const row = cards.find((card) => card.messageId === id && card.hold !== 'sending')
-      let method, fields
+      let method, fields, clientOperationId
       if (action === 'resume' && state.queuePause) {
         method = 'agentSession.queuedMessagesResume'
         fields = {}
+      } else if (action === 'sendAll') {
+        const liveBatch = queueBatchLive(hostSupport.queueBatchLive === true, runningStructuredAgentSessionTurnId(state), false)
+        const activePrompt = actionableStructuredPrompts(state).some((row) => `${row.itemId}:${row.revision}` !== answered)
+        const block = queueBatchClientBlock({
+          stopping: false,
+          prompt: activePrompt,
+          editing: Boolean(queueEdit),
+          working: Boolean(runningStructuredAgentSessionTurnId(state)) && !liveBatch,
+          unavailable: !confirmed
+        })
+        const offer = hostSupport.queueBatch === true && cards.length >= 2
+          ? queueBatchOffer(state.queuedMessages, cards, block, liveBatch)
+          : queueBatchOffer.clear()
+        const batch = offer?.buildBatch?.()
+        if (!batch) throw new Error('当前无法全部发送排队消息。')
+        const attempt = queueBatchAttempt(batch, queueBatchAttemptState, () => createStructuredAgentSessionOperationId(randomUUID))
+        queueBatchAttemptState = attempt
+        method = QUEUE_BATCH_METHOD
+        fields = { batch }
+        clientOperationId = attempt.operationId
       } else if (action === 'send' && row && !row.waitsForAgent) {
         method = 'agentSession.queuedMessageSend'
         fields = { messageId: id }
@@ -996,7 +1107,8 @@ export function createStructuredChat(client, sessionId, worktreeId, agent, devic
       } else throw new Error('排队消息已变更。')
       changingQueue = true
       try {
-        const result = await mutate(method, method, fields)
+        const result = await mutate(method, method, fields, undefined, clientOperationId)
+        if (action === 'sendAll') queueBatchAttemptState = null
         if (action === 'delete' && !result.deleted && result.disposition === 'dispatched') throw new Error('这条消息已发送。')
         if ((action === 'up' || action === 'down') && !['moved', 'unchanged'].includes(result.status)) throw new Error('队列已变更，请重新操作。')
       } finally { changingQueue = false }
@@ -1422,6 +1534,22 @@ export function createStructuredChat(client, sessionId, worktreeId, agent, devic
         if (continuedCut === attempt) continuedCut = null
         schedule()
         throw new Error('未能继续这轮对话。')
+      }
+    },
+    async continueUsageLimit(turnItemId) {
+      if (closed || client.getState() !== 'connected') throw new Error('聊天尚未连接。')
+      const expectedRuntimeFence = fence()
+      const clientMessageId = createStructuredAgentSessionOperationId(randomUUID)
+      let refusal = ''
+      const outcome = await sendMobileStructuredAgentSessionMessage({
+        client, sessionId, expectedRuntimeFence,
+        text: NATIVE_CHAT_USAGE_LIMIT_CONTINUE_MESSAGE,
+        attachments: [], clientMessageId,
+        ...(hostSupport.sendUsageLimitContinuation === true ? { usageLimitContinuationOfTurnItemId: turnItemId } : {}),
+        onError: (message) => { refusal = message }
+      })
+      if (outcome !== 'accepted' && outcome !== 'queued') {
+        throw new Error(refusal || '未能继续这轮对话。')
       }
     },
     async older() {

@@ -143,7 +143,7 @@ export struct OrcaHomeAutomations {
               ForEach(data.runs, (run: HomeAutomationRun, index: number) => {
                 if (index > 0) Divider().strokeWidth(0.5).color(this.theme.borderSubtle).margin({ left: 34 })
                 Row({ space: 10 }) {
-                  Circle().width(7).height(7).fill(run.status === 'completed' ? this.theme.statusGreen :
+                  Row().width(7).height(7).borderRadius(4).backgroundColor(run.status === 'completed' ? this.theme.statusGreen :
                     run.status === 'dispatch_failed' ? this.theme.statusRed : this.theme.textMuted)
                   this.rowText(run.title, run.detail)
                   Text(this.age(run.at)).fontSize(13).fontColor(this.theme.textMuted)
@@ -167,7 +167,7 @@ export struct OrcaHomeAutomations {
           Column({ space: 14 }) {
             if (this.host) {
               Row({ space: 6 }) {
-                Circle().width(7).height(7).fill(this.connected ? this.theme.statusGreen : this.theme.textMuted)
+                Row().width(7).height(7).borderRadius(4).backgroundColor(this.connected ? this.theme.statusGreen : this.theme.textMuted)
                 Text(this.host.name).fontSize(14).fontColor(this.theme.textSecondary).maxLines(1)
                 if (this.canPick) SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(14).fontColor([this.theme.textSecondary])
               }.height(32).padding({ left: 12, right: 10 }).margin({ left: 2, top: 4 })

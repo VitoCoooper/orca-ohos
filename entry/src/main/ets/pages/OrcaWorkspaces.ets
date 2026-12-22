@@ -10,7 +10,7 @@ import { OrcaAccounts } from './OrcaAccounts'
 import { OrcaQuickCommands } from './OrcaQuickCommands'
 import {
   AgentHistoryDestination, AgentHistorySession, AutomationSession, BotChatsSession, BotDestination, BotGroupManager, BotImportDirectory, BotItemsSession, BotSettingsSession, BrowserProfile, ChatMailDestination, ChatSession, ChatSnapshot, CreatedWorkspace, DesktopConnection, DesktopItem, FileDecoration, FileDirectoryState, FileEntry, FileRowDisplay, FileSearchResult, FileTreeRow, fileSearchRows, fileTreeRows, vibrate,
-  FilePreview, GitBranchChanges, GitEntry, GitHistorySession, GitSnapshot, LegacyFileDirectory, McpSession, NewTabAgent, NewTabOptions, ReviewCreateSession, HomeFeedRow, HomeHostOverview, NewBotTemplate, NotificationDestination, PullRequestSession, SessionTab,
+  FilePreview, FileUploadOutcome, GitBranchChanges, GitEntry, GitHistorySession, GitSnapshot, GitTreeRow, gitTreeRows, LegacyFileDirectory, McpSession, NewTabAgent, NewTabOptions, PickedUploadFile, ReviewCreateSession, HomeFeedRow, HomeHostOverview, NewBotTemplate, NotificationDestination, PullRequestSession, SessionTab,
   ChatFileTarget, QuickCommandRun, QuickCommands, scrollOffsetForPreviewLine, textOffsetForLineColumn, TerminalChatViews, TerminalKey, TerminalSession, TerminalTranscriptSession, WorkspaceCardAgent, WorkspaceCatalog, WorkspaceCreation,
   WorkspaceFilterOption, WorkspaceRemoval, WorkspaceRow, WorkspaceSection, WorkspaceStatusOption, WorkspaceViewChoice
 } from '../orca/mobile'
@@ -28,6 +28,24 @@ import { OrcaAutomations } from './OrcaAutomations'
 import { OrcaWorkspaceCreate } from './OrcaWorkspaceCreate'
 import { OrcaAgentHistory } from './OrcaAgentHistory'
 import { OrcaImagePreview } from './OrcaImagePreview'
+
+interface FileUploadRow {
+  id: string
+  name: string
+  parent: string
+  byteLength: number
+  sentBytes: number
+  status: string
+  copyName: string
+  message: string
+}
+
+interface FileUploadPatch {
+  sentBytes?: number
+  status?: string
+  copyName?: string
+  message?: string
+}
 
 @Component
 export struct OrcaWorkspaces {
@@ -61,6 +79,7 @@ export struct OrcaWorkspaces {
   onDepth: (canBack: boolean) => void = () => {}
   onSessionScreen: (showing: boolean) => void = () => {}
   onTextSettings: (section: string) => void = () => {}
+  onChatFontSize: (size: number) => void = () => {}
   onExit: () => void = () => {}
   onLink: (url: string) => void = () => {}
   onRepair: () => void = () => {}
@@ -158,6 +177,9 @@ export struct OrcaWorkspaces {
   @State private rootLoading: boolean = false
   @State private rootError: string = ''
   @State private legacyFilesTruncated: boolean = false
+  @State private canUploadFiles: boolean = false
+  @State private fileUploads: FileUploadRow[] = []
+  private uploadGeneration: number = 0
   private legacyFileList: boolean = false
   private folders: Map<string, FileDirectoryState> = new Map<string, FileDirectoryState>()
   @State private fileQuery: string = ''
@@ -191,6 +213,9 @@ export struct OrcaWorkspaces {
   @State private git: GitEntry[] = []
   @State private gitSnapshot?: GitSnapshot = undefined
   @State private gitUncertain: boolean = false
+  @StorageLink('orcaGitTreeView') private gitTreeView: boolean = false
+  @State private gitCollapsedDirs: string[] = []
+  @State private gitBranchCollapsedDirs: string[] = []
   @State private branches: DesktopItem[] = []
   @State private branchQuery: string = ''
   @State private branchChanges?: GitBranchChanges = undefined
@@ -963,9 +988,18 @@ export struct OrcaWorkspaces {
     this.openFolders = []
     this.legacyFileList = false
     this.legacyFilesTruncated = false
+    this.canUploadFiles = false
     this.fileDecorations = new Map<string, FileDecoration>()
     this.loadDirectory('')
     this.watchFileDecorations()
+    const row = this.selected
+    const desktop = this.desktop
+    const epoch = this.routeEpoch
+    if (row && desktop) {
+      desktop.canUploadFiles(row).then((supported: boolean) => {
+        if (this.routeEpoch === epoch) this.canUploadFiles = supported
+      }).catch(() => {})
+    }
   }
 
   private updateFileTree(): void {
@@ -1148,10 +1182,161 @@ export struct OrcaWorkspaces {
 
   private fileActions(file: FileEntry): void {
     vibrate('impact')
-    showOrcaActionSheet(this.getUIContext(), { title: file.name, message: '', sheets: [
+    const sheets: SheetInfo[] = [
       { title: '复制名称', action: () => { this.copyFileLabel(file.name) } },
       { title: '复制相对路径', action: () => { this.copyFileLabel(file.path) } }
-    ] }, this.theme)
+    ]
+    if (file.isDirectory && !this.legacyFileList && this.canUploadFiles) {
+      sheets.push({ title: '上传文件到此处', action: () => { void this.startFileUpload(file.path) } })
+    }
+    showOrcaActionSheet(this.getUIContext(), { title: file.name, message: '', sheets }, this.theme)
+  }
+
+  private updateUploadRow(id: string, patch: FileUploadPatch): void {
+    this.fileUploads = this.fileUploads.map((item: FileUploadRow) => {
+      if (item.id !== id) return item
+      return {
+        id: item.id,
+        name: item.name,
+        parent: item.parent,
+        byteLength: item.byteLength,
+        sentBytes: patch.sentBytes ?? item.sentBytes,
+        status: patch.status ?? item.status,
+        copyName: patch.copyName ?? item.copyName,
+        message: patch.message ?? item.message
+      }
+    })
+  }
+
+  private removeUploadRow(id: string): void {
+    this.fileUploads = this.fileUploads.filter((item: FileUploadRow) => item.id !== id)
+  }
+
+  private async startFileUpload(parent: string): Promise<void> {
+    const row = this.selected
+    const desktop = this.desktop
+    if (!row || !desktop || !this.connected() || this.legacyFileList || !this.canUploadFiles) return
+    let picked: PickedUploadFile[] = []
+    try {
+      picked = await desktop.pickFilesToUpload()
+    } catch (error) {
+      vibrate('error')
+      this.notice = (error as Error).message || '无法打开文件选择器。'
+      return
+    }
+    if (!picked.length) return
+    if (parent) {
+      const parts = parent.split('/')
+      let acc = ''
+      const nextOpen = [...this.openFolders]
+      for (const part of parts) {
+        acc = acc ? `${acc}/${part}` : part
+        if (!nextOpen.includes(acc)) nextOpen.push(acc)
+      }
+      this.openFolders = nextOpen
+      this.updateFileTree()
+    }
+    vibrate('selection')
+    const added: FileUploadRow[] = picked.map((file: PickedUploadFile): FileUploadRow => ({
+      id: file.id,
+      name: file.name,
+      parent,
+      byteLength: file.byteLength,
+      sentBytes: 0,
+      status: 'waiting',
+      copyName: '',
+      message: ''
+    }))
+    this.fileUploads = [...added, ...this.fileUploads]
+    const gen = ++this.uploadGeneration
+    for (const item of added) {
+      if (!this.mounted || this.selected?.id !== row.id) {
+        await desktop.releasePickedFile(item.id)
+        continue
+      }
+      await this.runSingleUpload(row, item, false, gen)
+    }
+  }
+
+  private async runSingleUpload(row: WorkspaceRow, item: FileUploadRow, keepBoth: boolean, gen: number): Promise<void> {
+    const desktop = this.desktop
+    if (!desktop) return
+    this.updateUploadRow(item.id, { status: 'uploading', sentBytes: 0, message: '' })
+    let lastReport = 0
+    const outcome: FileUploadOutcome = await desktop.uploadPickedFile(row, item.id, item.parent, keepBoth, (sent: number) => {
+      const now = Date.now()
+      if (sent >= item.byteLength || now - lastReport >= 120) {
+        lastReport = now
+        this.updateUploadRow(item.id, { sentBytes: sent })
+      }
+    })
+    if (!this.mounted) return
+    if (outcome.status === 'uploaded') {
+      this.updateUploadRow(item.id, { status: 'uploaded', sentBytes: item.byteLength, message: '已上传' })
+      if (this.screen === 'files' && this.selected?.id === row.id) {
+        void this.loadDirectory(item.parent)
+      }
+      setTimeout(() => {
+        if (this.mounted) this.removeUploadRow(item.id)
+      }, 2500)
+      return
+    }
+    if (outcome.status === 'clash') {
+      this.updateUploadRow(item.id, { status: 'clash', copyName: outcome.copyName, message: '存在同名文件' })
+      if (this.uploadGeneration === gen || this.screen === 'files') {
+        this.promptUploadClash(row, item.id, outcome.copyName)
+      }
+      return
+    }
+    if (outcome.status === 'unconfirmed') {
+      this.updateUploadRow(item.id, { status: 'unconfirmed', message: outcome.message })
+      if (this.screen === 'files' && this.selected?.id === row.id) {
+        void this.loadDirectory(item.parent)
+      }
+      return
+    }
+    vibrate('error')
+    this.updateUploadRow(item.id, { status: 'failed', message: outcome.message })
+  }
+
+  private promptUploadClash(row: WorkspaceRow, id: string, copyName: string): void {
+    const current = this.fileUploads.find((entry: FileUploadRow) => entry.id === id)
+    if (!current || !this.desktop) return
+    const desktop = this.desktop
+    const folderLabel = current.parent ? current.parent.slice(current.parent.lastIndexOf('/') + 1) : '工作区根目录'
+    showOrcaActionSheet(this.getUIContext(), {
+      title: current.name,
+      message: `「${folderLabel}」中已存在同名文件`,
+      sheets: [
+        {
+          title: copyName ? `保留两份（${copyName}）` : '保留两份',
+          action: () => { void this.runSingleUpload(row, current, true, this.uploadGeneration) }
+        },
+        {
+          title: '跳过',
+          action: () => {
+            void desktop.releasePickedFile(id)
+            this.removeUploadRow(id)
+          }
+        }
+      ]
+    }, this.theme)
+  }
+
+  private formatUploadBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  }
+
+  private uploadStatusLabel(item: FileUploadRow): string {
+    if (item.status === 'uploading') {
+      const pct = item.byteLength > 0 ? Math.min(100, Math.round(item.sentBytes * 100 / item.byteLength)) : 0
+      return `上传中 ${pct}% · ${this.formatUploadBytes(item.sentBytes)} / ${this.formatUploadBytes(item.byteLength)}`
+    }
+    if (item.status === 'waiting') return `等待上传 · ${this.formatUploadBytes(item.byteLength)}`
+    if (item.status === 'clash') return '存在同名文件，点击选择处理方式'
+    return item.message || item.status
   }
 
   private async saveFile(): Promise<void> {
@@ -1196,6 +1381,8 @@ export struct OrcaWorkspaces {
     this.git = []
     this.gitSnapshot = undefined
     this.gitUncertain = false
+    this.gitCollapsedDirs = []
+    this.gitBranchCollapsedDirs = []
     this.branchChanges = undefined
     this.branchLoading = false
     this.branchNotice = ''
@@ -1255,7 +1442,7 @@ export struct OrcaWorkspaces {
         if (!this.hasStaged || !this.gitMessage.trim()) return
         await desktop.commit(row, this.gitMessage.trim())
         if (this.routeEpoch === epoch) this.gitMessage = ''
-      } else await desktop.syncGit(row, action === 'push')
+      } else await desktop.syncGit(row, action)
       if (this.routeEpoch === epoch) this.loadGit()
     } catch (error) {
       if (this.routeEpoch === epoch) this.notice = (error as Error).message
@@ -1471,12 +1658,22 @@ export struct OrcaWorkspaces {
 
   private automationCreate: boolean = false
 
-  private openAccounts(): void {
+  private accountsFromSession: boolean = false
+
+  private openAccounts(fromSession: boolean = false): void {
+    this.accountsFromSession = fromSession
     this.nextScreen('accounts')
     this.onDepth(true)
   }
 
   private closeAccounts(): void {
+    if (this.accountsFromSession && this.selected) {
+      this.accountsFromSession = false
+      this.nextScreen('session')
+      this.onDepth(true)
+      return
+    }
+    this.accountsFromSession = false
     this.nextScreen('catalog')
     this.onDepth(false)
     if (!this.catalogLoaded) this.loadCatalog()
@@ -2659,6 +2856,7 @@ export struct OrcaWorkspaces {
                         .borderRadius(8).backgroundColor(bot.avatarColor).objectFit(ImageFit.Contain)
                     } else {
                       Image($r('app.media.ic_tab_bots')).width(34).height(34).objectFit(ImageFit.Contain)
+                        .colorFilter(orcaIconTint(this.theme.textMuted))
                     }
                     Column({ space: 4 }) {
                       Text(bot.title).fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.theme.textPrimary).maxLines(1)
@@ -2690,8 +2888,8 @@ export struct OrcaWorkspaces {
       }
       Row({ space: 8 }) {
         Button({ type: ButtonType.Circle }) {
-          Image($r('app.media.ic_settings')).width(20).height(20)
-            .fillColor((this.workspaceView?.filterCount ?? 0) > 0 ? this.theme.accentBlue : this.theme.textPrimary)
+          Image($r('app.media.ic_settings')).width(20).height(20).objectFit(ImageFit.Contain)
+            .colorFilter(orcaIconTint((this.workspaceView?.filterCount ?? 0) > 0 ? this.theme.accentBlue : this.theme.textPrimary))
         }.width(46).height(46).backgroundColor(this.theme.bgRaised).accessibilityText('筛选')
           .onClick(() => { this.optionsPage = ''; this.optionsError = ''; this.optionsOpen = true })
         Search({ value: this.query, placeholder: '搜索' }).layoutWeight(1).height(46)
@@ -2786,7 +2984,10 @@ export struct OrcaWorkspaces {
       }.width(12).padding({ top: 6 })
       Column({ space: 4 }) {
         Row({ space: 5 }) {
-          if (row.card?.remoteGlyph) Image($r('app.media.ic_laptop')).width(12).height(12).fillColor(this.theme.textMuted)
+          if (row.card?.remoteGlyph) {
+            Image($r('app.media.ic_laptop')).width(12).height(12).objectFit(ImageFit.Contain)
+              .colorFilter(orcaIconTint(this.theme.textMuted))
+          }
           if (row.card?.projectInTitle) {
             SymbolGlyph($r('sys.symbol.folder')).fontSize(12).fontColor([this.theme.textMuted]).accessibilityText(row.repo)
           }
@@ -2924,7 +3125,7 @@ export struct OrcaWorkspaces {
                     if (latest && latest.id !== this.tab?.id) this.openTab(latest)
                   }))
                 }.width('100%').gesture(LongPressGesture().onAction(() => this.leaveEditor(() => this.tabActions(tab))))
-              }, (tab: SessionTab) => `${tab.id}:${tab.title}`)
+              }, (tab: SessionTab) => `${tab.id}:${tab.title}:${tab.id === this.tab?.id}`)
             }
           }.width('100%').padding({ left: 8, right: 8, top: this.titleBarHeight > 0 ? this.titleBarHeight : 16, bottom: 12 }).alignItems(HorizontalAlign.Start)
         }.width('100%').layoutWeight(1).align(Alignment.TopStart).scrollBar(BarState.Off)
@@ -3024,6 +3225,8 @@ export struct OrcaWorkspaces {
             void this.open(row, target.paneKey)
           },
           onFork: (sessionId: string) => { if (this.selected) this.open(this.selected, sessionId) },
+          onSwitchAccount: () => this.openAccounts(true),
+          onFontSizeChange: (size: number) => { this.onChatFontSize(size) },
           report: (value: string) => { this.notice = value } })
       } else if (this.tab?.type === 'file' || this.tab?.type === 'markdown') {
         this.preview()
@@ -3076,7 +3279,10 @@ export struct OrcaWorkspaces {
   @Builder
   agentTile(agent: NewTabAgent) {
     Column({ space: 8 }) {
-      if (agent.id === 'codex') Image($r('app.media.ic_agent_codex')).width(22).height(22)
+      if (agent.id === 'codex') {
+        Image($r('app.media.ic_agent_codex')).width(22).height(22).objectFit(ImageFit.Contain)
+          .colorFilter(orcaIconTint(this.theme.textPrimary))
+      }
       else if (agent.id === 'claude') Image($r('app.media.ic_agent_claude')).width(22).height(22)
       else SymbolGlyph($r('sys.symbol.code_square')).fontSize(22).fontColor([this.theme.textPrimary])
       Text(agent.title).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.theme.textPrimary)
@@ -3295,10 +3501,101 @@ export struct OrcaWorkspaces {
     }
   }
 
+  private toggleGitDir(path: string, branch: boolean): void {
+    const list = branch ? this.gitBranchCollapsedDirs : this.gitCollapsedDirs
+    const next = list.includes(path) ? list.filter((item: string) => item !== path) : [...list, path]
+    if (branch) this.gitBranchCollapsedDirs = next
+    else this.gitCollapsedDirs = next
+  }
+
+  private gitUpstreamText(): string {
+    const upstream = this.gitSnapshot?.upstreamStatus
+    if (!upstream) return ''
+    if (upstream.hasUpstream === false) return '未关联远端分支'
+    const parts: string[] = []
+    if (upstream.upstreamName) parts.push(upstream.upstreamName)
+    if ((upstream.ahead ?? 0) > 0) parts.push(`↑${upstream.ahead}`)
+    if ((upstream.behind ?? 0) > 0) parts.push(`↓${upstream.behind}`)
+    if (this.gitSnapshot?.shouldForcePush) parts.push('需 Force Push')
+    return parts.join(' · ')
+  }
+
+  private confirmGitPush(force: boolean): void {
+    const upstream = this.gitSnapshot?.upstreamStatus?.upstreamName || '远端分支'
+    showOrcaAlertDialog(this.getUIContext(), {
+      title: force ? 'Force Push (with lease)' : '推送',
+      message: force
+        ? `使用 --force-with-lease 强制推送当前分支到「${upstream}」？仅当远端未被他人更新时才会覆盖。`
+        : `将当前分支推送到「${upstream}」？`,
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: { value: force ? '强制推送' : '推送', action: () => { void this.gitWrite(undefined, force ? 'force-push' : 'push') } }
+    })
+  }
+
+  private openGitMoreMenu(): void {
+    if (!this.gitSnapshot || this.gitSnapshot.readError || this.loading || this.gitUncertain) return
+    const sheets: SheetInfo[] = [
+      { title: '获取 (Fetch)', action: () => { void this.gitWrite(undefined, 'fetch') } },
+      { title: '拉取 (Pull)', action: () => { void this.gitWrite(undefined, 'pull') } },
+      { title: '快进更新 (Fast-forward)', action: () => { void this.gitWrite(undefined, 'fast-forward') } }
+    ]
+    if (this.gitSnapshot.upstreamStatus?.hasUpstream === false && this.gitSnapshot.branch) {
+      sheets.push({ title: '发布分支 (Publish)', action: () => { void this.gitWrite(undefined, 'publish') } })
+    }
+    sheets.push({ title: 'Force Push (with lease)', action: () => this.confirmGitPush(true) })
+    showOrcaActionSheet(this.getUIContext(), {
+      title: 'Git 远端操作',
+      message: this.gitUpstreamText(),
+      sheets
+    }, this.theme)
+  }
+
   @Builder
   files() {
     Column() {
-      this.listRow('文件', this.legacyFilesTruncated ? '仅显示前 5000 个文件' : '')
+      Row() {
+        Column() { this.listRow('文件', this.legacyFilesTruncated ? '仅显示前 5000 个文件' : '') }.layoutWeight(1)
+        if (!this.legacyFileList && this.canUploadFiles) {
+          this.chip('上传', () => { void this.startFileUpload('') })
+        }
+      }.width('100%').padding({ right: 12 })
+      if (this.fileUploads.length > 0) {
+        Column({ space: 6 }) {
+          ForEach(this.fileUploads, (item: FileUploadRow) => {
+            Column({ space: 4 }) {
+              Row({ space: 8 }) {
+                SymbolGlyph($r('sys.symbol.doc')).fontSize(16).fontColor([this.theme.textSecondary])
+                Column({ space: 2 }) {
+                  Text(item.parent ? `${item.parent}/${item.name}` : item.name)
+                    .fontSize(13).fontColor(this.color).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                  Text(this.uploadStatusLabel(item))
+                    .fontSize(12)
+                    .fontColor(item.status === 'failed' ? this.theme.statusRed : item.status === 'clash' || item.status === 'unconfirmed' ? this.theme.statusAmber : this.muted)
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                if (item.status !== 'uploading') {
+                  Text('×').fontSize(16).fontColor(this.muted).padding({ left: 6, right: 6 })
+                    .onClick(() => {
+                      if (item.status === 'clash') void this.desktop?.releasePickedFile(item.id)
+                      this.removeUploadRow(item.id)
+                    })
+                }
+              }.width('100%')
+              if (item.status === 'uploading') {
+                Progress({ value: item.sentBytes, total: Math.max(1, item.byteLength), type: ProgressType.Linear })
+                  .width('100%').height(3).color(this.theme.accentBlue)
+              }
+            }
+              .width('100%').padding({ left: 12, right: 10, top: 8, bottom: 8 })
+              .borderRadius(8).backgroundColor(this.surface)
+              .onClick(() => {
+                if (item.status === 'clash' && this.selected) {
+                  this.promptUploadClash(this.selected, item.id, item.copyName)
+                }
+              })
+          }, (item: FileUploadRow) => `${item.id}:${item.status}:${item.sentBytes}:${item.copyName}`)
+        }.width('100%').padding({ left: 12, right: 12, bottom: 8 })
+      }
       List() {
         if (this.fileQuery.trim()) {
           ForEach(this.fileMatches, (file: FileSearchResult) => {
@@ -3467,6 +3764,29 @@ export struct OrcaWorkspaces {
   }
 
   @Builder
+  gitEntryItem(entry: GitEntry, depth: number, displayName: string) {
+    Column() {
+      Row() {
+        Column() { this.listRow(displayName, entry.conflictStatus === 'unresolved' ? '未解决的冲突' : `${entry.area ?? ''} ${entry.status}`.trim()) }
+          .layoutWeight(1).onClick(() => { if (!this.loading) this.loadDiff(entry) })
+        if (!this.gitUncertain && (entry.canStage || entry.canUnstage)) {
+          this.chip(entry.area === 'staged' ? '取消暂存' : '暂存', () => this.gitWrite(entry))
+        }
+        if (!this.gitUncertain && entry.canDiscard) {
+          this.chip('丢弃', () => this.confirmDiscard(entry))
+        }
+      }.width('100%')
+      if (!this.gitUncertain && entry.resolutions?.length) {
+        Row({ space: 6 }) {
+          ForEach(entry.resolutions, (action: string) => {
+            this.chip(this.gitConflictLabel(action), () => this.confirmGitConflict(action, entry))
+          }, (action: string) => action)
+        }.padding({ left: 14, bottom: 8 }).width('100%')
+      }
+    }.padding({ left: Math.min(depth, 8) * 16, right: 10 }).width('100%')
+  }
+
+  @Builder
   gitView() {
     Column() {
       Row() {
@@ -3483,13 +3803,20 @@ export struct OrcaWorkspaces {
           this.nextScreen('git-history')
         })
       }.padding(12)
-      Row({ space: 6 }) {
-        this.chip('快进更新', () => this.gitWrite(undefined, 'pull'))
-        this.chip('推送', () => showOrcaAlertDialog(this.getUIContext(), { message: '将当前分支推送到远端？',
-          primaryButton: { value: '取消', action: () => {} },
-          secondaryButton: { value: '推送', action: () => this.gitWrite(undefined, 'push') } }))
-        this.chip(this.gitUncertain ? '刷新核对' : '刷新', () => this.loadGit())
-      }.padding({ left: 12, right: 12 }).width('100%')
+      Scroll() {
+        Row({ space: 6 }) {
+          this.chip('快进更新', () => this.gitWrite(undefined, 'fast-forward'))
+          this.chip(this.gitSnapshot?.shouldForcePush ? '强制推送' : '推送', () => this.confirmGitPush(this.gitSnapshot?.shouldForcePush === true), this.gitSnapshot?.shouldForcePush === true)
+          this.chip('更多', () => this.openGitMoreMenu())
+          this.chip(this.gitTreeView ? '列表' : '树视图', () => { this.gitTreeView = !this.gitTreeView }, this.gitTreeView)
+          this.chip(this.gitUncertain ? '刷新核对' : '刷新', () => this.loadGit())
+        }.padding({ left: 12, right: 12 })
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
+      if (this.gitUpstreamText()) {
+        Text(this.gitUpstreamText()).fontSize(12)
+          .fontColor(this.gitSnapshot?.shouldForcePush ? this.theme.statusAmber : this.muted)
+          .width('100%').padding({ left: 14, right: 14, top: 6 })
+      }
       if (this.gitSnapshot && !this.gitSnapshot.readError && !this.gitUncertain) {
         Row({ space: 6 }) {
           if (this.gitSnapshot.didHitLimit || this.git.some((entry: GitEntry) => entry.canStage === true)) {
@@ -3518,38 +3845,63 @@ export struct OrcaWorkspaces {
         }.padding({ left: 12, right: 12, top: 6 }).width('100%')
       }
       List() {
-        ForEach(this.git, (entry: GitEntry) => {
-          ListItem() {
-            Column() {
-              Row() {
-                Column() { this.listRow(entry.path, entry.conflictStatus === 'unresolved' ? '未解决的冲突' : `${entry.area ?? ''} ${entry.status}`.trim()) }
-                  .layoutWeight(1).onClick(() => { if (!this.loading) this.loadDiff(entry) })
-                if (!this.gitUncertain && (entry.canStage || entry.canUnstage)) {
-                  this.chip(entry.area === 'staged' ? '取消暂存' : '暂存', () => this.gitWrite(entry))
-                }
-                if (!this.gitUncertain && entry.canDiscard) {
-                  this.chip('丢弃', () => this.confirmDiscard(entry))
-                }
-              }.width('100%')
-              if (!this.gitUncertain && entry.resolutions?.length) {
+        if (this.gitTreeView) {
+          ForEach(gitTreeRows(this.git, this.gitCollapsedDirs), (node: GitTreeRow) => {
+            ListItem() {
+              if (node.kind === 'folder') {
                 Row({ space: 6 }) {
-                  ForEach(entry.resolutions, (action: string) => {
-                    this.chip(this.gitConflictLabel(action), () => this.confirmGitConflict(action, entry))
-                  }, (action: string) => action)
-                }.padding({ left: 14, bottom: 8 }).width('100%')
+                  SymbolGlyph(node.collapsed ? $r('sys.symbol.chevron_right') : $r('sys.symbol.chevron_down'))
+                    .fontSize(14).width(14).fontColor([this.theme.textSecondary])
+                  SymbolGlyph($r('sys.symbol.folder')).fontSize(16).fontColor([this.theme.textSecondary])
+                  Text(node.name).fontSize(14).fontColor(this.color).layoutWeight(1)
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                  Text(`${node.count}`).fontSize(12).fontColor(this.muted)
+                }.height(42).width('100%').padding({ left: 14 + Math.min(node.depth, 8) * 16, right: 14 })
+                  .onClick(() => this.toggleGitDir(node.path, false))
+              } else if (node.entry) {
+                this.gitEntryItem(node.entry, node.depth, node.name)
               }
-            }.padding({ right: 10 })
-          }
-        }, (entry: GitEntry) => `${entry.path}:${entry.area}`)
+            }
+          }, (node: GitTreeRow) => `${node.id}:${node.collapsed}:${node.count}:${node.entry?.area ?? ''}:${node.entry?.status ?? ''}`)
+        } else {
+          ForEach(this.git, (entry: GitEntry) => {
+            ListItem() {
+              this.gitEntryItem(entry, 0, entry.path)
+            }
+          }, (entry: GitEntry) => `${entry.path}:${entry.area}:${entry.status}`)
+        }
         if (this.branchChanges) {
           ListItem() {
             this.listRow('分支已提交的变更', this.branchSummary(this.branchChanges))
           }
-          ForEach(this.branchChanges.files, (entry: GitEntry) => {
-            ListItem() {
-              this.listRow(entry.path, entry.oldPath ? `${entry.oldPath} · ${entry.status}` : entry.status)
-            }.onClick(() => { if (!this.loading && this.branchChanges) this.loadDiff(entry, this.branchChanges) })
-          }, (entry: GitEntry) => `branch:${entry.path}`)
+          if (this.gitTreeView) {
+            ForEach(gitTreeRows(this.branchChanges.files, this.gitBranchCollapsedDirs), (node: GitTreeRow) => {
+              ListItem() {
+                if (node.kind === 'folder') {
+                  Row({ space: 6 }) {
+                    SymbolGlyph(node.collapsed ? $r('sys.symbol.chevron_right') : $r('sys.symbol.chevron_down'))
+                      .fontSize(14).width(14).fontColor([this.theme.textSecondary])
+                    SymbolGlyph($r('sys.symbol.folder')).fontSize(16).fontColor([this.theme.textSecondary])
+                    Text(node.name).fontSize(14).fontColor(this.color).layoutWeight(1)
+                      .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(`${node.count}`).fontSize(12).fontColor(this.muted)
+                  }.height(42).width('100%').padding({ left: 14 + Math.min(node.depth, 8) * 16, right: 14 })
+                    .onClick(() => this.toggleGitDir(node.path, true))
+                } else if (node.entry) {
+                  Row() {
+                    this.listRow(node.name, node.entry.oldPath ? `${node.entry.oldPath} · ${node.entry.status}` : node.entry.status)
+                  }.padding({ left: Math.min(node.depth, 8) * 16 })
+                    .onClick(() => { if (!this.loading && this.branchChanges && node.entry) this.loadDiff(node.entry, this.branchChanges) })
+                }
+              }
+            }, (node: GitTreeRow) => `branch:${node.id}:${node.collapsed}:${node.count}`)
+          } else {
+            ForEach(this.branchChanges.files, (entry: GitEntry) => {
+              ListItem() {
+                this.listRow(entry.path, entry.oldPath ? `${entry.oldPath} · ${entry.status}` : entry.status)
+              }.onClick(() => { if (!this.loading && this.branchChanges) this.loadDiff(entry, this.branchChanges) })
+            }, (entry: GitEntry) => `branch:${entry.path}`)
+          }
         } else if (this.branchLoading) {
           ListItem() { this.listRow('正在加载分支变更', '') }
         } else if (this.branchNotice) {

@@ -1,6 +1,7 @@
 import fs from '@ohos.file.fs'
 
 export const Paths = {}
+export const FileMode = { ReadOnly: 0, WriteOnly: 1, ReadWrite: 2, Append: 3, Truncate: 4 }
 export function startFiles(context) {
   Paths.cache = new Directory(context.cacheDir)
   Paths.document = new Directory(context.filesDir)

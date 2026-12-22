@@ -957,12 +957,22 @@ export struct OrcaBotSettings {
     finally { if (this.visible) this.busy = false }
   }
 
+  private readToggleValue(key: string): boolean {
+    switch (key) {
+      case 'active': return this.bot?.active ?? false
+      case 'needsPermission': return this.bot?.notifications.needsPermission ?? false
+      case 'taskComplete': return this.bot?.notifications.taskComplete ?? false
+      case 'couldNotFinish': return this.bot?.notifications.couldNotFinish ?? false
+      default: return false
+    }
+  }
+
   @Builder
-  private toggle(title: string, on: boolean, key: string) {
+  private toggle(title: string, key: string) {
     Row() {
       Text(title).layoutWeight(1).fontSize(15).fontColor(this.theme.textPrimary)
-      Toggle({ type: ToggleType.Switch, isOn: on }).enabled(!this.busy)
-        .onChange((value: boolean) => { if (on !== value) this.change(key, String(value)) })
+      Toggle({ type: ToggleType.Switch, isOn: this.readToggleValue(key) }).enabled(!this.busy)
+        .onChange((value: boolean) => { if (this.readToggleValue(key) !== value) this.change(key, String(value)) })
     }.width('100%').padding(12).backgroundColor(this.theme.bgPanel).borderRadius(10)
   }
 
@@ -981,15 +991,15 @@ export struct OrcaBotSettings {
       this.avatar = bot.avatar
       this.editing = true
     })
-    this.toggle('启用 Bot', bot.active, 'active')
+    this.toggle('启用 Bot', 'active')
     Button('Agent 和模型').attributeModifier(orcaButton()).enabled(!this.busy).onClick(() => this.loadModelOptions())
     Button('连接器').attributeModifier(orcaButton()).enabled(!this.busy).onClick(() => this.openConnectors())
     Button('自动化').attributeModifier(orcaButton()).enabled(!this.busy).onClick(() => this.loadAutomations())
     if (bot.permission) Text(`权限 · ${bot.permission}`).fontSize(13).fontColor(this.theme.textSecondary).padding(12).width('100%')
     Text('通知').width('100%').fontSize(13).fontColor(this.theme.textSecondary)
-    this.toggle('需要权限', bot.notifications.needsPermission, 'needsPermission')
-    this.toggle('任务完成', bot.notifications.taskComplete, 'taskComplete')
-    this.toggle('任务未完成', bot.notifications.couldNotFinish, 'couldNotFinish')
+    this.toggle('需要权限', 'needsPermission')
+    this.toggle('任务完成', 'taskComplete')
+    this.toggle('任务未完成', 'couldNotFinish')
     Button('开启新的主聊天').attributeModifier(orcaButton()).enabled(!this.busy).onClick(() => this.confirm('reset'))
     Button('删除 Bot').attributeModifier(orcaButton('danger')).fontColor(this.theme.statusRed).enabled(!this.busy).onClick(() => this.confirm('remove'))
   }
