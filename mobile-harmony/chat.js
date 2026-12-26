@@ -7,6 +7,7 @@ import { projectStructuredAgentSessionMessages } from 'orca-upstream/src/shared/
 import { projectStructuredItemToNativeChat } from 'orca-upstream/src/shared/agent-session/view/structured-agent-session-projection'
 import { isAdmissibleAgentJournalRenderItem } from 'orca-upstream/src/shared/agent-session/journal/agent-session-journal-schemas'
 import { createAgentSessionCurrentRequestsReader } from 'orca-upstream/src/shared/agent-session/requests/agent-session-current-requests-reader'
+import { structuredAgentSessionSettledSends } from 'orca-upstream/src/shared/agent-session/requests/structured-agent-session-send-settlement'
 import { nativeChatToolFullPayload, nativeChatToolOutputPartialSizes } from 'orca-upstream/src/shared/native-chat/tools/native-chat-tool-output'
 import { projectChatRows } from './chat-tools.js'
 import { chatFileLinks } from './chat-file-links.js'
@@ -60,9 +61,10 @@ import { chatImage } from './markdown.js'
 import { openChatVisuals } from './chat-visuals.js'
 import { applyPickerSuggestion, LEADING_SLASH_TRIGGER, matchSkillSigil, MID_PROMPT_SLASH_TRIGGER } from 'orca-upstream/src/shared/native-chat/input/composer/native-chat-picker-triggers'
 import { buildNativeChatPickerItems } from 'orca-upstream/src/shared/native-chat/input/composer/native-chat-picker-items'
-import { isNativeChatSkillForAgent } from 'orca-upstream/src/shared/native-chat/input/commands/native-chat-skill-visibility'
+import { MAX_SKILL_REFS } from 'orca-upstream/src/shared/rpc-contract/structured-agent-session/structured-agent-session-message-params'
+import { isNativeChatSkillForAgent, nativeChatPickerCommands, nativeChatSessionSkills } from 'orca-upstream/src/shared/native-chat/input/commands/native-chat-skill-visibility'
 import { nativeChatSkillDiscoveryRead } from 'orca-upstream/mobile/src/session/native-chat/composer/skills/mobile-native-chat-skill-operations'
-import { matchMentionTrigger, applyMentionSuggestion } from 'orca-upstream/src/shared/native-chat/input/composer/native-chat-composer-autocomplete'
+import { matchMentionTrigger, applyMentionSuggestion, nativeChatPickerScannedSkills } from 'orca-upstream/src/shared/native-chat/input/composer/native-chat-composer-autocomplete'
 import { nativeChatFileSearchRead } from 'orca-upstream/mobile/src/files/explorer/native-chat-file-search-operations'
 import { withFolderPaths } from 'orca-upstream/src/shared/quick-open/quick-open-folder-paths'
 import { getPreparedQuickOpenFiles, rankQuickOpenFiles } from 'orca-upstream/src/shared/quick-open/quick-open-path-search'
@@ -231,6 +233,12 @@ export async function pickAndUploadChatAttachment(device, source, imageOnly, che
 export function createStructuredChat(client, sessionId, worktreeId, agent, device, publish, report, draftScope, intermediary, cache, revoked, workspacePath, groupSupport, fileContext) {
   const draftKey = draftScope && `orca:chat-draft:${JSON.stringify(draftScope)}`
   let draftRecord
+  let unresolvedDraft
+  let pickedSkills = []
+  let leadingSkill = ''
+  let catalogRead
+  let discoveryRead
+  let skillMenu
   function withDraftStorage(action) {
     const pending = draftStorage.get(draftKey)
     const next = Promise.resolve(pending).catch(() => {}).then(action)
@@ -473,6 +481,38 @@ export function createStructuredChat(client, sessionId, worktreeId, agent, devic
     return generation === client.getGeneration() && reply?.recorded === true
   }
 
+  function inJournal(id) {
+    const { cards, recorded } = structuredAgentSessionSettledSends(state.submissions,
+      (state.queuedMessages ?? []).map((message) => message.messageId))
+    return cards.has(id) || recorded.has(id)
+  }
+
+  function clearSentDraft(record) {
+    if (draftRecord === record) {
+      unresolvedDraft = undefined
+      draftRecord = null
+      pickedSkills = []
+      leadingSkill = ''
+    }
+    return writeDraft(null, record).catch(() => { if (!closed) report('消息已发送，未能清除本机草稿。') })
+  }
+
+  // 只用当前桌面的操作 ID 对账，同文的新草稿也不能清除。
+  async function reconcileDraft() {
+    const pending = unresolvedDraft
+    if (!pending || closed || !confirmed || revoked?.() || pending.record !== draftRecord ||
+        confirmedGeneration !== client.getGeneration() || client.getState() !== 'connected') return
+    if (!inJournal(pending.id)) {
+      if (!hostSupport.sendRecorded || pending.checked === confirmedGeneration) return
+      pending.checked = confirmedGeneration
+      if (!await sendRecorded(pending.id) || closed || !confirmed || revoked?.() ||
+          pending !== unresolvedDraft || pending.record !== draftRecord) return
+    }
+    for (const id of pending.files) attachments.delete(id)
+    void clearSentDraft(pending.record)
+    pending.onSent?.()
+  }
+
   function queueCards() {
     return projectQueuedMessageCards(state.queuedMessages, state.submissions, {
       queuePaused: !!state.queuePause, agentWorking: Boolean(runningStructuredAgentSessionTurnId(state))
@@ -545,6 +585,7 @@ export function createStructuredChat(client, sessionId, worktreeId, agent, devic
         { failWhenDisconnected: true }).catch(() => null) : null
       if (closed || pending !== goalProbe || !confirmed || confirmedGeneration !== generation || client.getGeneration() !== generation || state.fence !== runtimeFence) return
       hostSupport = capabilities
+      void reconcileDraft()
       if (!stopFileStatus && status?.capabilities?.includes(AGENT_SESSION_STATUS_FEED_RUNTIME_CAPABILITY)) {
         const feed = mobileStructuredSessionStatusFeed(client)
         const refresh = () => {
@@ -606,6 +647,7 @@ export function createStructuredChat(client, sessionId, worktreeId, agent, devic
       if (optionsFence !== state.fence) optionsState = undefined
       confirmedGeneration = client.getGeneration()
       confirmed = true
+      void reconcileDraft()
       clearTimeout(readTimeout)
       readError = ''
       const marker = event.currentRequests
@@ -818,6 +860,53 @@ export function createStructuredChat(client, sessionId, worktreeId, agent, devic
     return item.body
   }
 
+  // 同一轮输入共用目录请求，重连或切换会话后不能沿用旧结果。
+  function readCatalog() {
+    const expected = fence()
+    const generation = client.getGeneration()
+    if (catalogRead?.fence === expected && catalogRead.generation === generation && Date.now() - catalogRead.at < 60000) {
+      return catalogRead.pending
+    }
+    const pending = Promise.all([
+      readCommandOptions().catch(() => null),
+      callAgentSession(client, 'agentSession.commands', { sessionId }, 30000, { failWhenDisconnected: true }).catch(() => null)
+    ]).then(([support, reply]) => {
+      if (fence() !== expected || client.getGeneration() !== generation) throw new Error('对话已变更，请重新读取命令。')
+      const reported = Array.isArray(reply?.commands) ? reply.commands.filter((row) =>
+        typeof row?.name === 'string' && /^\S+$/.test(row.name) && ['command', 'skill'].includes(row.kind)) : undefined
+      const commands = structuredSessionSlashCommands(agent, support?.conversationCommands, reported, {
+        compactInstructions: support?.compactInstructions === true,
+        interactionModeSupported: support?.current?.interactionMode !== undefined
+      })
+      if (!reply && catalogRead?.pending === pending) catalogRead = undefined
+      return { commands, reported }
+    })
+    catalogRead = { fence: expected, generation, at: Date.now(), pending }
+    return pending
+  }
+
+  async function discoverSkills() {
+    if (!hostSupport.discoverWorkspaceSkills) return []
+    const expected = fence()
+    const generation = client.getGeneration()
+    if (discoveryRead?.fence === expected && discoveryRead.generation === generation && Date.now() - discoveryRead.at < 60000) {
+      return discoveryRead.pending
+    }
+    const pending = nativeChatSkillDiscoveryRead.request(client, { worktreeId }, { failWhenDisconnected: true, timeoutMs: 8000 })
+      .then((reply) => {
+        if (fence() !== expected || client.getGeneration() !== generation) throw new Error('对话已变更，请重新读取技能。')
+        const decoded = nativeChatSkillDiscoveryRead.interpret(reply)
+        if (!decoded.accepted) throw new Error('无法读取工作区技能。')
+        return decoded.value.skills.filter((row) => isNativeChatSkillForAgent(agent, row, decoded.value))
+      })
+    discoveryRead = { fence: expected, generation, at: Date.now(), pending }
+    try { return await pending }
+    catch (error) {
+      if (discoveryRead?.pending === pending) discoveryRead = undefined
+      throw error
+    }
+  }
+
   function readCommandOptions() {
     return callAgentSession(client, 'agentSession.options', { sessionId }, 15000, { failWhenDisconnected: true })
   }
@@ -881,21 +970,40 @@ export function createStructuredChat(client, sessionId, worktreeId, agent, devic
       const previous = draftRecord
       return withDraftStorage(async () => {
         const record = await storage.getItem(draftKey)
-        if (draftRecord === previous) draftRecord = record
-        if (!record) return ''
-        const { id, text } = JSON.parse(record)
-        if (onSent) void sendingDrafts.get(id)?.then((accepted) => {
-          if (accepted && !closed && draftRecord && JSON.parse(draftRecord).id === id) {
+        const saved = record ? JSON.parse(record) : null
+        if (draftRecord === previous) {
+          pickedSkills = saved?.skills ?? []
+          leadingSkill = saved?.leadingSkill ?? ''
+          draftRecord = record
+        }
+        if (!saved) return ''
+        const { id, text } = saved
+        const delivery = sendingDrafts.get(id)
+        const restore = (accepted) => {
+          if (closed || draftRecord !== record) return
+          if (accepted) {
             draftRecord = null
-            onSent()
+            pickedSkills = []
+            leadingSkill = ''
+            onSent?.()
+          } else if (saved.operation) {
+            unresolvedDraft = { record, id: saved.operation.id, files: [], onSent }
+            void reconcileDraft()
           }
-        })
-        return text
+        }
+        if (delivery) void delivery.then(restore)
+        else restore(false)
+        return draftRecord === record ? text : ''
       })
     },
     saveDraft(text) {
-      if (closed || !draftKey) return Promise.resolve()
-      draftRecord = text ? JSON.stringify({ id: randomUUID(), text }) : null
+      if (closed) return Promise.resolve()
+      unresolvedDraft = undefined
+      pickedSkills = pickedSkillsInText(text, pickedSkills)
+      if (!this.isSkillMessage(text)) leadingSkill = ''
+      if (!draftKey) return Promise.resolve()
+      draftRecord = text ? JSON.stringify({ id: randomUUID(), text,
+        ...(pickedSkills.length ? { skills: pickedSkills } : {}), ...(leadingSkill ? { leadingSkill } : {}) }) : null
       return writeDraft(draftRecord).then(() => {})
     },
     async readToolOutput(itemId) {
@@ -1023,15 +1131,10 @@ export function createStructuredChat(client, sessionId, worktreeId, agent, devic
       if (!trigger || !hostSupport.discoverWorkspaceSkills) return []
       const at = (edit.skillRead ?? 0) + 1
       edit.skillRead = at
-      const now = Date.now()
-      if (!edit.catalog || now - edit.catalog.at > 60000) {
-        const reply = await nativeChatSkillDiscoveryRead.request(client, { worktreeId }, { failWhenDisconnected: true, timeoutMs: 8000 })
-        if (currentQueueEdit(id) !== edit || edit.skillRead !== at) return []
-        const decoded = nativeChatSkillDiscoveryRead.interpret(reply)
-        if (!decoded.accepted) throw new Error('无法读取工作区技能。')
-        edit.catalog = { at: now, skills: decoded.value.skills.filter((row) => isNativeChatSkillForAgent(agent, row, decoded.value)) }
-      }
-      const items = buildNativeChatPickerItems([], edit.catalog.skills, trigger.query, trigger.sigil, undefined, 12, trigger.prefix)
+      const scanned = await discoverSkills()
+      if (currentQueueEdit(id) !== edit || edit.skillRead !== at) return []
+      const items = buildNativeChatPickerItems([], nativeChatPickerScannedSkills(getNativeChatAgentProfile(agent), scanned),
+        trigger.query, trigger.sigil, undefined, 12, trigger.prefix)
       edit.skillMatches = new Map(items.filter((item) => item.kind === 'skill').map((item) => [item.id, item]))
       return [...edit.skillMatches.values()].map((item) => ({ id: item.id, title: item.token, detail: item.description ?? '' }))
     },
@@ -1260,21 +1363,56 @@ export function createStructuredChat(client, sessionId, worktreeId, agent, devic
       return changeGoal(change, (value) => this.send(value))
     },
     async commands() {
-      const expected = fence()
-      const generation = client.getGeneration()
-      const results = await Promise.all([
-        readCommandOptions().catch(() => null),
-        callAgentSession(client, 'agentSession.commands', { sessionId }, 30000, { failWhenDisconnected: true }).catch(() => null)
-      ])
-      if (fence() !== expected || client.getGeneration() !== generation) throw new Error('对话已变更，请重新读取命令。')
-      const [support, reported] = results
-      const known = Array.isArray(reported?.commands) ? reported.commands.filter((row) =>
-        typeof row?.name === 'string' && /^\S+$/.test(row.name) && ['command', 'skill'].includes(row.kind)) : undefined
-      return structuredSessionSlashCommands(agent, support?.conversationCommands, known, support?.compactInstructions === true,
-        support?.current?.interactionMode !== undefined).map((row) => ({ id: row.name, title: `/${row.name}`,
+      const { commands } = await readCatalog()
+      return commands.map((row) => ({ id: row.name, title: `/${row.name}`,
         detail: [row.argumentHint, row.description].filter((value) => typeof value === 'string').join(' · ') }))
     },
+    skillQuery(text, caret) {
+      const trigger = chatSkillTrigger(agent, text, caret)
+      return trigger ? trigger.prefix + trigger.query : null
+    },
+    async skills(text, caret) {
+      const trigger = chatSkillTrigger(agent, text, caret)
+      if (!trigger) return []
+      const menu = { fence: fence(), generation: client.getGeneration(), query: trigger.prefix + trigger.query }
+      skillMenu = menu
+      const catalog = readCatalog()
+      const [{ commands, reported }, scanned] = await Promise.all([catalog, discoverSkills().catch(async (error) => {
+        // 桌面已上报的技能可独立使用，扫描失败时仍允许选择。
+        if (nativeChatSessionSkills(agent, (await catalog).reported)?.length) return []
+        throw error
+      })])
+      if (menu !== skillMenu || menu.fence !== fence() || menu.generation !== client.getGeneration()) return []
+      const items = buildNativeChatPickerItems(nativeChatPickerCommands(agent, commands, scanned),
+        nativeChatPickerScannedSkills(getNativeChatAgentProfile(agent), scanned), trigger.query, trigger.sigil,
+        nativeChatSessionSkills(agent, reported), 10, trigger.prefix)
+      menu.matches = new Map(items.filter((item) => item.kind === 'skill').map((item) => [item.id, item]))
+      return [...menu.matches.values()].map((item) => ({ id: item.id, title: item.token, enabled: !item.unavailableReason,
+        detail: [item.location, item.unavailableReason || item.description].filter(Boolean).join(' · ') }))
+    },
+    pickSkill(text, caret, id) {
+      const item = skillMenu?.matches?.get(id)
+      if (!item || item.unavailableReason || skillMenu.fence !== fence() || skillMenu.generation !== client.getGeneration() ||
+          skillMenu.query !== this.skillQuery(text, caret)) throw new Error('技能选择已变更，请重新打开。')
+      const next = applyPickerSuggestion(text, caret, item)
+      if (!next.insertedToken) throw new Error('技能选择已变更，请重新打开。')
+      skillMenu = undefined
+      if (next.caret === item.token.length + 1) {
+        leadingSkill = item.token
+        next.draft = `${item.token} ${next.draft.slice(next.caret).trimStart()}`
+      }
+      const path = item.path ?? item.sources[0]?.skillFilePath
+      pickedSkills = pickedSkills.filter((skill) => skill.name !== item.name)
+      if (path && hostSupport.sendSkills) pickedSkills.push({ name: item.name, path })
+      return next
+    },
+    isSkillMessage(text) {
+      return !!leadingSkill && text.startsWith(leadingSkill) && (text.length === leadingSkill.length ||
+        /\s/.test(text.charAt(leadingSkill.length)))
+    },
+    pickCommand() { leadingSkill = '' },
     async command(text, hasAttachments) {
+      if (this.isSkillMessage(text)) return { handled: false, picker: false, sessionId: '' }
       const token = /^\/([^\s]+)/.exec(text)?.[1]?.toLowerCase()
       const conversation = token === 'clear' || token === 'compact' || token === 'new' && agent === 'codex'
       const option = token === 'model' || token === 'effort' || token === 'plan' || token === 'default'
@@ -1377,6 +1515,8 @@ export function createStructuredChat(client, sessionId, worktreeId, agent, devic
           optionsState = commitStructuredAgentSessionOption(snapshot, id, result.value)
           if (result.options) optionsState = commitStructuredAgentSessionOptionValues(optionsState, result.options)
         }
+        catalogRead = undefined
+        skillMenu = undefined
         return await loadOptions()
       } catch (error) {
         optionsState = undefined
@@ -1398,13 +1538,14 @@ export function createStructuredChat(client, sessionId, worktreeId, agent, devic
       return preview
     },
     removeAttachment(id) { attachments.delete(id) },
-    async send(text, attachmentIds = []) {
+    async send(text, attachmentIds = [], onSent) {
       const expectedRuntimeFence = fence()
       const generation = client.getGeneration()
       const draft = draftRecord ? JSON.parse(draftRecord) : null
       const sentDraft = draft?.text === text ? draft : null
+      const skills = hostSupport.sendSkills ? pickedSkillsInText(text, pickedSkills) : []
+      if (skills.length > MAX_SKILL_REFS) throw new Error(`每条消息最多可选择 ${MAX_SKILL_REFS} 个技能文件。`)
       let sentRecord = sentDraft ? draftRecord : null
-      const originalRecord = sentRecord
       const clientMessageId = sentDraft?.operation?.id ?? createStructuredAgentSessionOperationId(randomUUID)
       let cancelledBeforeSend = false
       let submitted = false
@@ -1452,6 +1593,7 @@ export function createStructuredChat(client, sessionId, worktreeId, agent, devic
         ? hostSupport.sendSelection ? { selection: structuredAgentSessionMessageSelection(optionsState) }
           : hostSupport.sendOptions ? { options: structuredAgentSessionSendSelection(optionsState) } : {} : {}
       if (sentDraft && sendingDrafts.has(sentDraft.id)) throw new Error('这条草稿正在发送，请等待桌面确认。')
+      if (sentDraft) unresolvedDraft = undefined
       let settleDraft
       if (sentDraft) sendingDrafts.set(sentDraft.id, new Promise((resolve) => { settleDraft = resolve }))
       let accepted = false
@@ -1461,22 +1603,24 @@ export function createStructuredChat(client, sessionId, worktreeId, agent, devic
           ...(hostSupport.queuedMessages ? { delivery: 'queue-if-active' } : {}),
           text: nativeChatTextWithFileReferences(text, files.filter((file) => !file.image)),
           attachments: images, clientMessageId,
+          skills,
           onError: (message) => { refusal = message }
         })
         accepted = outcome === 'accepted' || outcome === 'queued' ||
           (outcome === 'unknown' && submitted && !cancelledBeforeSend &&
-            generation === client.getGeneration() && await sendRecorded(clientMessageId))
+            generation === client.getGeneration() && (inJournal(clientMessageId) || await sendRecorded(clientMessageId)))
         if (cancelledBeforeSend) throw new Error('聊天连接已变更，消息未发送。')
         if (!accepted) throw new Error(draftError || refusal || '桌面未确认消息，请核对对话。')
         for (const id of attachmentIds) attachments.delete(id)
-        if (sentDraft) {
-          if (draftRecord === sentRecord || draftRecord === originalRecord) draftRecord = null
-          await writeDraft(null, sentRecord).catch(() => { if (!closed) report('消息已发送，未能清除本机草稿。') })
-        }
+        if (sentDraft) await clearSentDraft(sentRecord)
       } finally {
         if (sentDraft) {
           sendingDrafts.delete(sentDraft.id)
           settleDraft(accepted)
+          if (!accepted && submitted && !closed && draftRecord === sentRecord) {
+            unresolvedDraft = { record: sentRecord, id: clientMessageId, files: attachmentIds, onSent, checked: generation }
+            void reconcileDraft()
+          }
         }
       }
     },

@@ -13,6 +13,8 @@ export struct OrcaTerminal {
   @Prop @Watch('fontChanged') fontFace: string = 'monospace'
   @Prop @Watch('fontChanged') fontWeightValue: number = 400
   @Prop @Watch('fontChanged') lineHeight: number = 1
+  @Prop @Watch('syncEcho') echoMode: string = 'off'
+  @Prop @Watch('syncEcho') echoStyle: string = 'underline'
   @Prop keys: TerminalKey[] = []
   @Prop smartKeys: TerminalSmartKey[] = []
   @State private draft: string = ''
@@ -64,6 +66,11 @@ export struct OrcaTerminal {
     this.stopFling()
     this.stopSelectionDrag()
     this.terminal?.clearSelection()
+    this.terminal?.setEcho('off', this.echoStyle)
+  }
+
+  private syncEcho(): void {
+    this.terminal?.setEcho(this.foreground ? this.echoMode : 'off', this.echoStyle)
   }
 
   private changeTerminal(): void {
@@ -83,9 +90,10 @@ export struct OrcaTerminal {
   }
 
   private fontChanged(): void {
+    this.syncEcho()
     if (!this.foreground) { this.stopFling(); this.stopSelectionDrag(); this.cancelKeyRepeat(); return }
     if (!this.frameReady) return
-    this.canvas.font = `${this.fontWeightValue} ${this.fontSize}px ${this.fontFace}`
+    this.canvas.font = `${this.fontWeightValue} ${this.fontSize}vp ${this.fontFace}`
     this.cellWidth = Math.max(1, this.canvas.measureText('M').width)
     this.cellHeight = Math.ceil((this.fontSize + 3) * this.lineHeight)
     this.cols = Math.min(240, Math.max(12, Math.floor((this.canvasWidth - 12) / this.cellWidth)))
@@ -172,14 +180,14 @@ export struct OrcaTerminal {
     const left = 6 + run.column * this.cellWidth
     const top = row * this.cellHeight
     const width = this.cellWidth * run.width
-    if (run.bg !== '#121212' && run.bg !== '#1A1B26') {
+    if (run.predicted || (run.bg !== '#121212' && run.bg !== '#1A1B26')) {
       this.canvas.fillStyle = run.bg
       this.canvas.fillRect(left, top, width, this.cellHeight)
     }
     this.canvas.fillStyle = run.fg
     if (run.text.trim()) {
       const style = run.font.includes('bold') ? run.font : `${run.font}${this.fontWeightValue} `
-      this.canvas.font = `${style}${this.fontSize}px ${this.fontFace}`
+      this.canvas.font = `${style}${this.fontSize}vp ${this.fontFace}`
       this.canvas.fillText(run.text, left, top + this.cellHeight / 2, width)
     }
     if (run.underline) this.canvas.fillRect(left, top + this.cellHeight - 2, width, 1)

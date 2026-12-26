@@ -9,7 +9,7 @@ import { OrcaGitHistory } from './OrcaGitHistory'
 import { OrcaAccounts } from './OrcaAccounts'
 import { OrcaQuickCommands } from './OrcaQuickCommands'
 import {
-  AgentHistoryDestination, AgentHistorySession, AutomationSession, BotChatsSession, BotDestination, BotGroupManager, BotImportDirectory, BotItemsSession, BotSettingsSession, BrowserProfile, ChatMailDestination, ChatSession, ChatSnapshot, CreatedWorkspace, DesktopConnection, DesktopItem, FileDecoration, FileDirectoryState, FileEntry, FileRowDisplay, FileSearchResult, FileTreeRow, fileSearchRows, fileTreeRows, vibrate,
+  AgentHistoryDestination, AgentHistorySession, AutomationSession, BotChatsSession, BotDestination, BotGroupManager, BotImportDirectory, BotItemsSession, BotSettingsSession, BrowserProfile, ChatMailDestination, ChatSession, ChatSnapshot, CreatedWorkspace, DesktopConnection, DesktopItem, FileDecoration, FileDirectoryState, FileEntry, FileRowDisplay, FileSearchResult, FileTreeRow, fileSearchRows, fileTreeRows, terminalPaneDirection, windowFitsSideBySide, vibrate,
   FilePreview, FileUploadOutcome, GitBranchChanges, GitEntry, GitHistorySession, GitSnapshot, GitTreeRow, gitTreeRows, LegacyFileDirectory, McpSession, NewTabAgent, NewTabOptions, PickedUploadFile, ReviewCreateSession, HomeFeedRow, HomeHostOverview, NewBotTemplate, NotificationDestination, PullRequestSession, SessionTab,
   ChatFileTarget, QuickCommandRun, QuickCommands, scrollOffsetForPreviewLine, textOffsetForLineColumn, TerminalChatViews, TerminalKey, TerminalSession, TerminalTranscriptSession, WorkspaceCardAgent, WorkspaceCatalog, WorkspaceCreation,
   WorkspaceFilterOption, WorkspaceRemoval, WorkspaceRow, WorkspaceSection, WorkspaceStatusOption, WorkspaceViewChoice
@@ -67,17 +67,22 @@ export struct OrcaWorkspaces {
   @Prop theme: OrcaTheme = ORCA_DARK_THEME
   @Prop terminalKeys: TerminalKey[] = []
   @Prop smartRail: boolean = false
+  @Prop @Watch('updateFileTree') compactFolders: boolean = false
+  @Prop echoMode: string = 'off'
+  @Prop echoStyle: string = 'underline'
   @Prop terminalFontSize: number = 13
   @Prop terminalFontFace: string = 'monospace'
   @Prop terminalFontWeight: number = 400
   @Prop terminalLineHeight: number = 1
   @Prop terminalLayout: string = 'auto'
+  @Prop labels: Record<string, string> = {}
+  onTerminalLayout: (layout: string) => void = () => {}
   @Prop usageDisplay: string = 'used'
   @Prop chatFontSize: number = 14
   @Prop chatFontFace: string = 'sans-serif'
   @Prop chatLineHeight: number = 21
   onDepth: (canBack: boolean) => void = () => {}
-  onSessionScreen: (showing: boolean) => void = () => {}
+  onSessionScreen: (showing: boolean, terminal: boolean) => void = () => {}
   onTextSettings: (section: string) => void = () => {}
   onChatFontSize: (size: number) => void = () => {}
   onExit: () => void = () => {}
@@ -161,12 +166,13 @@ export struct OrcaWorkspaces {
   @State private tab?: SessionTab = undefined
   @State private botDraftSession: string = ''
   @State private botDraft: string = ''
-  @State private terminal?: TerminalSession = undefined
+  @State @Watch('syncSessionScreen') private terminal?: TerminalSession = undefined
   @State private terminalRevision: number = 0
   @State private secondTerminal?: TerminalSession = undefined
   @State private secondRevision: number = 0
   @State private split: boolean = false
-  @State private wide: boolean = false
+  @State private paneWidth: number = 0
+  @State private paneHeight: number = 0
   @State private chat?: ChatSession = undefined
   @State private terminalTranscript?: TerminalTranscriptSession = undefined
   private terminalChatViews: TerminalChatViews = { defaultView: 'terminal', tabs: [] }
@@ -783,6 +789,25 @@ export struct OrcaWorkspaces {
     return this.tabs.find((tab) => tab.type === 'terminal' && !!tab.terminal && tab.terminal !== handle)
   }
 
+  private chooseTerminalLayout(): void {
+    this.sessionMenuOpen = false
+    const wide = windowFitsSideBySide(this.paneWidth)
+    const selected = this.secondTerminal ? (wide ? this.terminalLayout : 'stacked') : 'single'
+    const layouts = wide ? ['single', 'auto', 'side-by-side', 'stacked'] : ['single', 'stacked']
+    const titles: Record<string, string> = { 'single': '一个终端', 'auto': '自动', 'side-by-side': '并排', 'stacked': '上下排列' }
+    showOrcaActionSheet(this.getUIContext(), {
+      title: this.labels['终端布局'] ?? '终端布局',
+      sheets: layouts.map((layout: string): SheetInfo => ({
+        title: (selected === layout ? '✓  ' : '') + (this.labels[titles[layout]] ?? titles[layout]),
+        action: () => {
+          this.split = layout !== 'single'
+          if (this.split && wide && layout !== this.terminalLayout) this.onTerminalLayout(layout)
+          this.updateSplit()
+        }
+      }))
+    }, this.theme)
+  }
+
   private updateSplit(): void {
     const tab = this.split ? this.companion() : undefined
     const row = this.selected
@@ -896,6 +921,10 @@ export struct OrcaWorkspaces {
     } finally { this.terminalContinuationBusy = false }
   }
 
+  private syncSessionScreen(): void {
+    if (this.mounted) this.onSessionScreen(this.screen === 'session', this.terminal !== undefined)
+  }
+
   private nextScreen(screen: string): number {
     this.newTabOpen = false
     this.sessionSidebarOpen = false
@@ -920,7 +949,7 @@ export struct OrcaWorkspaces {
       this.mediaBusy = false
     }
     this.screen = screen
-    this.onSessionScreen(screen === 'session')
+    this.syncSessionScreen()
     this.notice = ''
     this.loading = false
     this.tabsLoading = false
@@ -1003,7 +1032,14 @@ export struct OrcaWorkspaces {
   }
 
   private updateFileTree(): void {
-    this.fileTree = fileTreeRows(this.folders, this.openFolders)
+    this.fileTree = fileTreeRows(this.folders, this.openFolders, this.compactFolders && !this.legacyFilesTruncated)
+    for (const row of this.fileTree) {
+      const chain = row.folderChain
+      if (!chain || !this.openFolders.includes(chain[0])) continue
+      const missing = chain.filter((path: string) => !this.openFolders.includes(path))
+      if (missing.length) this.openFolders = [...this.openFolders, ...missing]
+      if (!this.folders.has(row.path)) void this.loadDirectory(row.path)
+    }
     if (this.fileQuery.trim()) this.fileMatches = fileSearchRows(this.folders, this.fileQuery, this.remoteFileMatches)
     const root = this.folders.get('')
     this.rootLoading = root?.loading ?? false
@@ -1082,11 +1118,12 @@ export struct OrcaWorkspaces {
   }
 
   private toggleFolder(path: string): void {
-    if (this.openFolders.includes(path)) {
-      this.openFolders = this.openFolders.filter((folder: string) => folder !== path)
+    const chain = this.fileTree.find((row: FileTreeRow) => row.path === path)?.folderChain ?? [path]
+    if (this.openFolders.includes(chain[0])) {
+      this.openFolders = this.openFolders.filter((folder: string) => !chain.includes(folder))
       this.updateFileTree()
     } else {
-      this.openFolders = [...this.openFolders, path]
+      this.openFolders = [...this.openFolders, ...chain.filter((part: string) => !this.openFolders.includes(part))]
       const state = this.folders.get(path)
       if (!state || state.error) this.loadDirectory(path, !!state?.entries.length && state.hasMore)
       else this.updateFileTree()
@@ -2189,8 +2226,8 @@ export struct OrcaWorkspaces {
         this.leaveEditor(() => this.openQuickCommands())
       })
       if (this.terminal && (this.companion() || this.secondTerminal)) {
-        MenuItem({ content: this.secondTerminal ? '单窗' : '分屏' }).contentFontColor(this.theme.textPrimary).height(44)
-          .onClick(() => { this.sessionMenuOpen = false; this.split = !this.split; this.updateSplit() })
+        MenuItem({ content: this.labels['终端布局'] ?? '终端布局' }).contentFontColor(this.theme.textPrimary).height(44)
+          .onClick(() => this.chooseTerminalLayout())
       }
       if (this.chat || this.terminalTranscript || this.terminal) {
         MenuItem({ content: '文字大小' }).contentFontColor(this.theme.textPrimary).height(44).onClick(() => {
@@ -3147,35 +3184,39 @@ export struct OrcaWorkspaces {
     }.width('100%').height('100%')
   }
 
+  private sessionTitleColor(): string {
+    return this.terminal ? this.theme.terminalFg : this.theme.textPrimary
+  }
+
   @Builder
   session() {
     Stack({ alignContent: Alignment.TopStart }) {
     Column() {
       Row({ space: 4 }) {
         Button({ type: ButtonType.Circle }) {
-          Image($r('app.media.ic_chevron_left')).width(20).height(20).colorFilter(orcaIconTint(this.theme.textPrimary))
+          Image($r('app.media.ic_chevron_left')).width(20).height(20).colorFilter(orcaIconTint(this.sessionTitleColor()))
         }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText('返回工作区')
           .onClick(() => this.goBack())
         if (this.titleRightInset <= 0) Blank().width(44)
         Column({ space: 2 }) {
           Text(this.tab?.title || this.selected?.name || '').fontSize(16).fontWeight(FontWeight.Medium)
-            .fontColor(this.theme.textPrimary).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          if (this.tab) Text(this.selected?.name ?? '').fontSize(12).fontColor(this.theme.textSecondary)
+            .fontColor(this.sessionTitleColor()).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.tab) Text(this.selected?.name ?? '').fontSize(12).fontColor(this.terminal ? ORCA_DARK_THEME.textSecondary : this.theme.textSecondary)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }.layoutWeight(1).alignItems(HorizontalAlign.Center).onClick(() => {
           const tab = this.tab
           if (tab) this.leaveEditor(() => this.tabActions(tab))
         })
         Button({ type: ButtonType.Circle }) {
-          Image($r('app.media.ic_more')).width(18).height(18).colorFilter(orcaIconTint(this.theme.textPrimary))
+          Image($r('app.media.ic_more')).width(18).height(18).colorFilter(orcaIconTint(this.sessionTitleColor()))
         }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText('更多操作')
           .onClick(() => this.showSessionMore())
           .bindMenu(this.sessionMenuOpen, this.sessionMenu(), { placement: Placement.BottomRight,
             onDisappear: () => this.sessionMenuOpen = false })
         Button({ type: ButtonType.Circle }) {
           Text(this.tabs.length > 99 ? '99+' : String(this.tabs.length)).fontSize(11).fontWeight(FontWeight.Bold)
-            .fontColor(this.theme.textPrimary).textAlign(TextAlign.Center).constraintSize({ minWidth: 19 })
-            .height(19).padding({ left: 3, right: 3 }).border({ width: 1.8, color: this.theme.textPrimary, radius: 6 })
+            .fontColor(this.sessionTitleColor()).textAlign(TextAlign.Center).constraintSize({ minWidth: 19 })
+            .height(19).padding({ left: 3, right: 3 }).border({ width: 1.8, color: this.sessionTitleColor(), radius: 6 })
         }.id('orca-session-tabs').width(44).height(44).backgroundColor(Color.Transparent).accessibilityText('会话标签')
           .onClick(() => this.sessionSidebarOpen = true)
           .bindSheet($$this.newTabOpen, this.newTabSheet(), {
@@ -3190,17 +3231,17 @@ export struct OrcaWorkspaces {
           if (this.titleBarHeight === 0 && event.offsetX < -30) this.sessionSidebarOpen = true
         }))
       if (this.tab && this.tabsError) {
-        Text(this.tabsError).fontSize(13).fontColor(this.theme.textSecondary).padding({ left: 12, right: 12 })
+        Text(this.tabsError).fontSize(13).fontColor(this.terminal ? ORCA_DARK_THEME.textSecondary : this.theme.textSecondary).padding({ left: 12, right: 12 })
         Button('重试加载会话', { type: ButtonType.Normal })
-          .attributeModifier(new OrcaButtonStyle(this.theme.textPrimary, this.theme.bgRaised, 34, 13))
+          .attributeModifier(new OrcaButtonStyle(this.sessionTitleColor(), this.terminal ? this.theme.terminalKeyBg : this.theme.bgRaised, 34, 13))
           .enabled(this.connected() && !this.tabsLoading).onClick(() => this.retryTabs())
       }
-      if (!(this.chat || this.terminalTranscript)) Divider().strokeWidth(0.5).color(this.theme.borderSubtle)
+      if (!(this.chat || this.terminalTranscript || this.terminal)) Divider().strokeWidth(0.5).color(this.theme.borderSubtle)
       if (this.tab?.type === 'terminal' && this.terminal) {
-        Flex({ direction: this.wide && this.terminalLayout !== 'stacked' ? FlexDirection.Row : FlexDirection.Column }) {
-          Column() { this.terminalView(this.terminal, this.terminalRevision, this.tab) }.layoutWeight(1)
+        Flex({ direction: terminalPaneDirection({ width: this.paneWidth, height: this.paneHeight }, this.terminalLayout) === 'row' ? FlexDirection.Row : FlexDirection.Column }) {
+          Column() { this.terminalView(false) }.layoutWeight(1)
           if (this.secondTerminal) {
-            Column() { this.terminalView(this.secondTerminal, this.secondRevision, this.companion()) }.layoutWeight(1)
+            Column() { this.terminalView(true) }.layoutWeight(1)
           }
         }.width('100%').layoutWeight(1)
       } else if (this.tab?.type === 'agent-session' || this.terminalTranscript) {
@@ -3251,7 +3292,8 @@ export struct OrcaWorkspaces {
         }
           .justifyContent(FlexAlign.Center).layoutWeight(1)
       }
-    }.width('100%').height('100%').backgroundColor(this.chat || this.terminalTranscript ? this.theme.chatCanvas : this.theme.bgBase)
+    }.width('100%').height('100%').backgroundColor(this.terminal ? this.theme.terminalBg :
+      this.chat || this.terminalTranscript ? this.theme.chatCanvas : this.theme.bgBase)
       .hitTestBehavior(this.sessionSidebarOpen ? HitTestMode.None : HitTestMode.Default)
       .accessibilityLevel(this.sessionSidebarOpen ? 'no-hide-descendants' : 'auto')
     if (this.sessionSidebarOpen) this.sessionSidebar()
@@ -3259,8 +3301,12 @@ export struct OrcaWorkspaces {
   }
 
   @Builder
-  terminalView(terminal: TerminalSession, revision: number, tab?: SessionTab) {
-    OrcaTerminal({ terminal, revision, keys: this.terminalKeys, smartKeys: this.smartRail ? tab?.smartKeys ?? [] : [], fontSize: this.terminalFontSize,
+  terminalView(second: boolean) {
+    // Builder 的普通参数按值传递，直接读取状态才能在终端收到新帧时触发画布重绘。
+    OrcaTerminal({ terminal: second ? this.secondTerminal : this.terminal,
+      revision: second ? this.secondRevision : this.terminalRevision, keys: this.terminalKeys,
+      echoMode: this.echoMode, echoStyle: this.echoStyle,
+      smartKeys: this.smartRail ? (second ? this.companion() : this.tab)?.smartKeys ?? [] : [], fontSize: this.terminalFontSize,
       fontFace: this.terminalFontFace, fontWeightValue: this.terminalFontWeight, foreground: this.foreground,
       lineHeight: this.terminalLineHeight, report: (value: string) => { this.notice = value } })
   }
@@ -3623,7 +3669,7 @@ export struct OrcaWorkspaces {
         } else {
           ForEach(this.fileTree, (file: FileTreeRow) => {
             ListItem() { this.fileTreeRow(file) }
-          }, (file: FileTreeRow) => `${file.id}:${file.icon}:${file.entryCount}:${file.loaded}:${file.total}:${file.error}`)
+          }, (file: FileTreeRow) => `${file.id}:${file.path}:${file.name}:${file.icon}:${file.entryCount}:${file.loaded}:${file.total}:${file.error}`)
           if (this.rootLoading) {
             ListItem() { LoadingProgress().width(24).height(24).color(this.muted).margin(12) }
           } else if (this.rootError) {
@@ -4064,7 +4110,10 @@ export struct OrcaWorkspaces {
       }
       if (this.notice) Text(this.notice).fontSize(13).fontColor(this.color).width('100%').padding(10).backgroundColor(this.surface)
     }.width('100%').layoutWeight(1).backgroundColor(this.pageColor)
-      .onAreaChange((_previous: Area, area: Area) => { this.wide = Number(area.width) >= 600 })
+      .onAreaChange((_previous: Area, area: Area) => {
+        this.paneWidth = Number(area.width)
+        this.paneHeight = Number(area.height)
+      })
       .bindSheet($$this.removeOpen, this.workspaceRemovalSheet(), {
         height: SheetSize.MEDIUM,
         backgroundColor: this.theme.sheetSurface,

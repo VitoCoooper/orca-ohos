@@ -7,6 +7,14 @@ export const URL = url.URL
 export const URLSearchParams = url.URLSearchParams
 // xterm reads platform information even when running headless.
 export const navigator = { userAgent: 'HarmonyOS', platform: 'HarmonyOS' }
+// xterm 初始化和重置时复制冻结的模式配置，保留值为 undefined 的光标选项。
+// 当前打包范围只用到普通配置对象，避免改写系统全局对象。
+function cloneOptions(value) {
+  if (value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) return value.map(cloneOptions)
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, cloneOptions(item)]))
+}
+export const structuredClone = globalThis.structuredClone ?? cloneOptions
 export const performance = { now: () => systemDateTime.getUptime(systemDateTime.TimeType.ACTIVE) }
 
 class AbortSignal {
@@ -43,6 +51,8 @@ export class WebSocket {
   get OPEN() { return WebSocket.OPEN }
   readyState = WebSocket.CONNECTING
   binaryType = 'arraybuffer'
+  bufferedAmount = 0
+  outbox = []
   listeners = new Map()
   socket = nativeSocket.createWebSocket()
 
@@ -88,10 +98,23 @@ export class WebSocket {
   send(data) {
     if (this.readyState !== WebSocket.OPEN) throw new Error('WebSocket is not open')
     const payload = ArrayBuffer.isView(data)
-      ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) : data
-    this.socket.send(payload).then((sent) => {
-      if (!sent) this.fail()
-    }).catch(() => this.fail())
+      ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) : data.slice(0)
+    const bytes = payload.byteLength ?? payload.length
+    this.bufferedAmount += bytes
+    // 鸿蒙并发发送可能乱序，重连时也必须按生成顺序交付每一帧。
+    if (this.outbox.push({ payload, bytes }) === 1) void this.drain()
+  }
+
+  async drain() {
+    try {
+      while (this.readyState === WebSocket.OPEN && this.outbox.length) {
+        const { payload, bytes } = this.outbox[0]
+        if (!await this.socket.send(payload)) return this.fail()
+        if (this.readyState !== WebSocket.OPEN) return
+        this.bufferedAmount -= bytes
+        this.outbox.shift()
+      }
+    } catch { this.fail() }
   }
 
   close(code = 1000, reason = '') {
@@ -112,6 +135,8 @@ export class WebSocket {
   finish(code, reason) {
     if (this.readyState === WebSocket.CLOSED) return
     this.readyState = WebSocket.CLOSED
+    this.outbox.length = 0
+    this.bufferedAmount = 0
     for (const type of ['open', 'message', 'close', 'error']) this.socket.off(type)
     this.emit('close', { code, reason, wasClean: code === 1000 })
     this.listeners.clear()

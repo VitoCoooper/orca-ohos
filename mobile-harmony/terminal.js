@@ -1,3 +1,5 @@
+import { PredictiveEchoEngine } from 'orca-upstream/src/shared/terminal/predictive-echo/engine'
+import { createDocumentGridSnapshot } from 'orca-upstream/mobile/src/terminal/document/engine/predictive-echo-snapshot'
 import { Terminal } from '@xterm/headless'
 import { createTerminalOutputAck } from 'orca-upstream/mobile/src/terminal/output-flow/terminal-output-ack'
 import { encodeTerminalKeyForModes } from 'orca-upstream/mobile/src/terminal/key-input/terminal-key-mode-encoding'
@@ -103,6 +105,26 @@ export function openTerminal(client, clientId, handle, incarnationId, cols, rows
   const pendingOutput = new Set()
 
   let selection
+  let echo
+  let grid = createDocumentGridSnapshot(terminal)
+  let expiry
+
+  function resetEcho() {
+    clearTimeout(expiry)
+    if (echo?.getOverlayState().visible) scheduleFrame()
+    echo?.reset()
+  }
+
+  function expireEcho() {
+    clearTimeout(expiry)
+    const due = echo?.getNextDeadlineAt()
+    if (due == null) return
+    expiry = setTimeout(() => {
+      echo.expireStale(Date.now(), grid)
+      scheduleFrame()
+      expireEcho()
+    }, Math.max(1, due - Date.now()))
+  }
 
   function clearSelection() {
     if (!selection) return false
@@ -142,6 +164,7 @@ export function openTerminal(client, clientId, handle, incarnationId, cols, rows
 
   function receive(event) {
     if (disposed || !event) return
+    if (event.type !== 'data') resetEcho()
     if (event.type === 'end' || event.type === 'error') {
       clearSelection()
       outputError = event.error?.message || event.message || '终端输出已中断。'
@@ -169,6 +192,7 @@ export function openTerminal(client, clientId, handle, incarnationId, cols, rows
         terminal.dispose()
         const replacement = new Terminal({ allowProposedApi: true, cols: w, rows: h, scrollback: 3000 })
         terminal = replacement
+        grid = createDocumentGridSnapshot(terminal)
         terminal.write(event.serialized, () => {
           if (disposed || replacement !== terminal) return
           replacement.scrollLines(-back)
@@ -190,11 +214,15 @@ export function openTerminal(client, clientId, handle, incarnationId, cols, rows
     if (settling) pendingOutput.add(settling)
     writer.writeWithParseAck(event.chunk, () => {
       if (!disposed && settling && pendingOutput.delete(settling)) settling()
-      if (current === terminal) scheduleFrame()
+      if (current === terminal && !disposed) {
+        echo?.reconcile(grid, Date.now())
+        scheduleFrame()
+      }
     })
   }
 
   function stopOutput() {
+    resetEcho()
     outputAttempt += 1
     stopStream?.()
     stopStream = undefined
@@ -230,6 +258,10 @@ export function openTerminal(client, clientId, handle, incarnationId, cols, rows
   subscribeOutput()
 
   return {
+    setEcho(mode, style) {
+      resetEcho()
+      echo = mode === 'off' ? undefined : new PredictiveEchoEngine({ mode, style })
+    },
     frame(back, count) {
       const buffer = terminal.buffer.active
       const height = Math.min(500, Math.max(1, count))
@@ -244,9 +276,21 @@ export function openTerminal(client, clientId, handle, incarnationId, cols, rows
       const start = Math.max(0, end - height)
       const lines = []
       for (let row = start; row < end; row += 1) lines.push({ runs: readRow(terminal, row) })
+      // 预测只覆盖绘制帧，终端缓冲区、选区和复制始终使用桌面已确认的内容。
+      const overlay = echo?.getOverlayState()
+      const predict = overlay?.visible && !selection && end === buffer.length
+      if (predict) {
+        for (const cell of overlay.cells) {
+          const line = lines[buffer.baseY + cell.row - start]
+          line?.runs.push({ column: cell.col, width: 1, text: cell.kind === 'erase' ? ' ' : cell.char,
+            font: '', fg: overlay.style === 'dim' ? '#90929d' : '#E2E2E2', bg: '#1A1B26',
+            underline: overlay.style === 'underline', predicted: true })
+        }
+      }
       return {
         lines, cols: terminal.cols, available: buffer.length, startRow: start, selection: selectedRange(),
-        cursorCol: buffer.cursorX, cursorRow: buffer.baseY + buffer.cursorY - start, outputError
+        cursorCol: predict ? overlay.cursorCol : buffer.cursorX,
+        cursorRow: buffer.baseY + (predict ? overlay.cursorRow : buffer.cursorY) - start, outputError
       }
     },
     retryOutput() {
@@ -308,10 +352,21 @@ export function openTerminal(client, clientId, handle, incarnationId, cols, rows
       beforeSend()
       const modes = { kittyKeyboardFlags: 0, applicationCursorKeysMode: terminal.modes.applicationCursorKeysMode }
       const input = rawKey ? encodeTerminalKeyForModes(text, modes) : text + encodeTerminalKeyForModes(suffixKey, modes)
+      const started = Date.now()
+      if (echo && !enter && initialized && !selection) {
+        const overlay = echo.onUserInput({ data: input, now: started }, grid)
+        if (overlay.visible) scheduleFrame()
+        expireEcho()
+      } else resetEcho()
       const reply = await client.sendRequest('terminal.send', {
         terminal: handle, ...(incarnationId ? { expectedIncarnationId: incarnationId } : {}),
         text: input, enter, client: actor, viewport, requireWriteSettlement: true
-      }, { failWhenDisconnected: true, budgetSpansConnect: true, beforeSend })
+      }, { failWhenDisconnected: true, budgetSpansConnect: true, beforeSend }).catch((error) => {
+        resetEcho()
+        throw error
+      })
+      if (!reply.ok || readTerminalSendAcknowledgment(reply.result) !== 'accepted') resetEcho()
+      else if (generation === client.getGeneration()) echo?.recordRttSample(Date.now() - started)
       if (!reply.ok) throw new Error(reply.error?.message || '桌面没有确认输入，请在终端核对。')
       const delivery = readTerminalSendAcknowledgment(reply.result)
       if (delivery === 'refused') throw new Error('桌面拒绝了终端输入。')

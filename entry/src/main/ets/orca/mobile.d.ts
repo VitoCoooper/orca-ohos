@@ -43,6 +43,7 @@ export interface HomeBotsView {
 }
 
 export interface HomeHostOverview {
+  connection?: string
   id: string
   connected: boolean
   worktreeCount: number
@@ -156,6 +157,8 @@ export interface HostUpdateStatus {
 }
 
 export interface HomeFeedSession {
+  setPaused(id: string, value: boolean): void
+  voiceSettings(id: string): VoiceSettings | undefined
   refreshUsage(id: string): void
   automations(id: string): HomeAutomationSession | undefined
   terminalFit(id: string): Promise<number | null>
@@ -320,6 +323,7 @@ export interface QuickCommands {
 }
 
 export interface TerminalRun {
+  predicted?: boolean
   column: number
   width: number
   text: string
@@ -346,6 +350,7 @@ export interface TerminalFrame {
 }
 
 export interface TerminalSession {
+  setEcho(mode: string, style: string): void
   frame(back: number, count: number): TerminalFrame
   retryOutput(): void
   selectWord(row: number, col: number): boolean
@@ -495,6 +500,11 @@ export interface ChatSession {
   removeQueueImage(id: string, imageId: string, text: string): ChatQueueEdit
   addQueueImage(id: string, source: string, text: string): Promise<ChatQueueEdit>
   cancelQueueEdit(): void
+  skillQuery(text: string, caret: number): string | null
+  skills(text: string, caret: number): Promise<DesktopItem[]>
+  pickSkill(text: string, caret: number, itemId: string): { draft: string; caret: number }
+  isSkillMessage(text: string): boolean
+  pickCommand(): void
   queueSkillQuery(text: string, caret: number): string | null
   queueSkills(id: string, text: string, caret: number): Promise<DesktopItem[]>
   pickQueueSkill(id: string, text: string, caret: number, itemId: string): { draft: string; caret: number }
@@ -508,7 +518,7 @@ export interface ChatSession {
   actOnImage(uri: string, operation: string, isCurrent: () => boolean): Promise<boolean>
   attach(source: string, onSelected?: (file: ChatAttachment) => void): Promise<ChatAttachment | null>
   removeAttachment(id: string): void
-  send(text: string, attachmentIds?: string[]): Promise<void>
+  send(text: string, attachmentIds?: string[], onRecorded?: () => void): Promise<void>
   commands(): Promise<DesktopItem[]>
   command(text: string, hasAttachments: boolean): Promise<ChatCommandResult>
   goal(action: string, text: string): Promise<boolean>
@@ -535,13 +545,14 @@ export interface LegacyFileDirectory extends FileDirectoryListing { path: string
 export interface DirectoryPage extends FileDirectoryListing { legacyFolders?: LegacyFileDirectory[]; truncated?: boolean }
 export interface FileDirectoryState extends DirectoryPage { loading: boolean; error: string }
 export interface FileTreeRow extends FileRowDisplay {
+  folderChain?: string[]
   id: string; depth: number; kind: string; error: string; loaded: number; total: number; entryCount: number
 }
 export interface PickedUploadFile { id: string; name: string; byteLength: number }
 export interface FileUploadOutcome { status: string; path: string; copyName: string; message: string }
 export interface GitTreeRow { id: string; kind: string; path: string; name: string; depth: number; count: number; collapsed: boolean; entry?: GitEntry }
 export function vibrate(kind: string): void
-export function fileTreeRows(folders: Map<string, FileDirectoryState>, expanded: string[]): FileTreeRow[]
+export function fileTreeRows(folders: Map<string, FileDirectoryState>, expanded: string[], compact?: boolean): FileTreeRow[]
 export function fileSearchRows(folders: Map<string, FileDirectoryState>, query: string, remote: FileSearchResult[]): FileSearchResult[]
 export function gitTreeRows(entries: GitEntry[], collapsedDirs: string[]): GitTreeRow[]
 export interface FilePreview { content: string; uri: string; mimeType?: string; vector?: boolean; truncated: boolean; version: string }
@@ -962,7 +973,13 @@ export interface BrowserSession {
   dispose(): void
 }
 
-export interface DesktopConnection {
+export interface VoiceSettings {
+  voice(): Promise<VoiceSetup>
+  setVoiceEnabled(enabled: boolean): Promise<void>
+  setVoiceMode(mode: string): Promise<void>
+  voiceModel(operation: string, modelId: string): Promise<void>
+}
+export interface DesktopConnection extends VoiceSettings {
   supportsMcpServers(): Promise<boolean>
   workspaces(): Promise<WorkspaceCatalog>
   workspaceSections(search: string, collapsedGroups: string[], botHomeIds: string[]): WorkspaceSection[]
@@ -1078,10 +1095,6 @@ export interface DesktopConnection {
   terminalFit(): Promise<number | null>
   setTerminalFit(ms: number | null): Promise<number | null>
   hostUpdate(action: string): Promise<HostUpdateStatus>
-  voice(): Promise<VoiceSetup>
-  setVoiceEnabled(enabled: boolean): Promise<void>
-  setVoiceMode(mode: string): Promise<void>
-  voiceModel(operation: string, modelId: string): Promise<void>
   setForeground(active: boolean): void
   dispose(): void
 }
@@ -1140,7 +1153,15 @@ export const TERMINAL_ACCESSORY_REPEAT_DELAY_MS: number
 export interface TerminalSpecialKey { id: string; label: string }
 export const terminalSpecialKeys: TerminalSpecialKey[]
 
+export function terminalPaneDirection(frame: { width: number; height: number }, layout: string): string
+export function windowFitsSideBySide(width: number): boolean
+export interface LanguageOption { value: string; label: string }
 export interface MobileSettings {
+  terminalFontFace: string
+  locales: LanguageOption[]
+  echoMode: string
+  echoStyle: string
+  compactFolders: boolean
   appearance: string
   usageDisplay: string
   language: string
@@ -1177,10 +1198,11 @@ export interface PairingAttempt {
 export function startMobile(context: common.UIAbilityContext, progress?: (step: string) => void): Promise<void>
 export function markdownBlocks(source: string, chat: boolean, visualEnabled?: boolean, fileExists?: (location: string) => boolean): MarkdownBlock[]
 export const desktopVersion: string
+export const desktopRevision: string
 export function pairedHosts(): Promise<PairedHost[]>
 export function pairCodeValid(code: string): boolean
 export function startPairCode(code: string, report?: (status: string) => void): PairingAttempt
-export function watchHomeFeed(publish: (view: HomeHostOverview) => void, usage: (view: HomeUsageView) => void, bots: (view: HomeBotsView) => void): HomeFeedSession
+export function watchHomeFeed(publish: (view: HomeHostOverview) => void, usage: (view: HomeUsageView) => void, bots: (view: HomeBotsView) => void, paused?: string[]): HomeFeedSession
 export function homeUsageResetLabel(at: number, now: number): string
 export function editHost(id: string, name: string, endpoint: string): Promise<void>
 export function removePairedHost(id: string): Promise<void>
@@ -1192,6 +1214,13 @@ export function readSettings(): Promise<MobileSettings>
 export function saveSetting(context: common.UIAbilityContext, key: string, value: string): Promise<void>
 export function settingsLocale(value: string): string
 export function readNotificationPermission(): Promise<boolean>
+export interface PendingCleanup { ids: string[]; storageUnreadable: boolean }
+export interface CleanupResult { remainingIds: string[]; storageUnreadable: boolean }
+export function loadPendingHostCredentialCleanup(): Promise<PendingCleanup>
+export function retryPendingHostCredentialCleanup(): Promise<CleanupResult>
+export function subscribePendingHostCredentialCleanup(listener: () => void): () => void
+export function sendTestNotification(): Promise<boolean>
+export function checkHarmonyUpdate(installed: string): Promise<string>
 export function openNotificationSettings(context: common.UIAbilityContext): Promise<void>
 export function readNetworkSummary(): Promise<NetworkSummary>
 export function readConnectionLog(id: string): Promise<string>

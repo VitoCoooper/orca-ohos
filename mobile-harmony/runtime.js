@@ -29,6 +29,7 @@ import { readTerminalAutoRestoreFitMs, saveTerminalAutoRestoreFitMs } from 'orca
 import { updaterStatusRead, updaterCheck, updaterDownload, updaterInstall } from 'orca-upstream/mobile/src/host-screen/identity/updates/host-orca-update-operations'
 import { scrollOffsetForPreviewLine as scrollOffsetForPreviewLineAt, textOffsetForLineColumn } from 'orca-upstream/mobile/src/files/preview/mobile-file-preview-line-column'
 
+export { terminalPaneDirection, windowFitsSideBySide } from 'orca-upstream/mobile/src/terminal/session/pane-layout/mobile-terminal-pane-layout'
 export { AGENT_SMART_KEY_STEP_MS, terminalSpecialKeys } from './terminal-shortcuts.js'
 export { fileSearchRows, fileTreeRows, gitTreeRows } from './workspaces.js'
 export { textOffsetForLineColumn }
@@ -41,13 +42,15 @@ export { vibrate } from './device.js'
 export { chatFileMention, insertChatFileMention, botMentionDisplay, draftOffset, shownOffset, draftAfterShownEdit, appendNativeChatQuote, formatNativeChatQuote } from './chat.js'
 export { insertGroupMention } from './bot-groups.js'
 export { createTerminalAccessoryRepeatController, TERMINAL_ACCESSORY_REPEAT_DELAY_MS } from 'orca-upstream/mobile/src/terminal/key-input/terminal-accessory-repeat'
-export { readSettings, saveSetting, settingsLocale, readNotificationPermission, openNotificationSettings, readNetworkSummary } from './settings.js'
+export { retryPendingHostCredentialCleanup } from 'orca-upstream/mobile/src/host-catalog/host-store'
+export { loadPendingHostCredentialCleanup, subscribePendingHostCredentialCleanup } from 'orca-upstream/mobile/src/host-credentials/host-credential-cleanup'
+export { checkHarmonyUpdate, sendTestNotification, readSettings, saveSetting, settingsLocale, readNotificationPermission, openNotificationSettings, readNetworkSummary } from './settings.js'
 export { readNotificationLink, subscribeLiveNotifications } from './notifications.js'
 export { markdownBlocks } from './markdown.js'
 export { openWorkspaceOperations, openHomeUsage, homeAgentSections, projectHomeBots, writeHomeAgentActivity }
 export { loadAgentListView, saveAgentListView } from 'orca-upstream/mobile/src/agents/agent-list-preferences'
 export { homeUsageResetLabel } from './home-usage.js'
-export const desktopVersion = __ORCA_DESKTOP_VERSION__
+export { desktopVersion, desktopRevision } from './upstream.js'
 
 function logStartupFailure(step, error) {
   hilog.error(0x0000, 'OrcaMobile', 'step=%{public}s name=%{public}s msg=%{public}s',
@@ -154,9 +157,11 @@ export async function runHostUpdate(client, action) {
   }
 }
 
-export function watchHomeFeed(publish, publishUsage, publishBots) {
+export function watchHomeFeed(publish, publishUsage, publishBots, paused = []) {
   let disposed = false
-  const stops = []
+  const stops = new Map()
+  const blocked = new Set(paused)
+  let updateHost
   const usageByHost = new Map()
   const automationsByHost = new Map()
   const feeds = new Map()
@@ -166,8 +171,15 @@ export function watchHomeFeed(publish, publishUsage, publishBots) {
   void loadHosts().then((hosts) => {
     if (disposed) return
     const updateBots = () => { if (!disposed) publishBots(projectHomeBots(hosts, botReads, states, agentViews)) }
-    for (const host of hosts) {
-      const client = openHostLogicalClient(host, () => {})
+    const open = (host) => {
+      stops.get(host.id)?.()
+      if (blocked.has(host.id)) {
+        states.set(host.id, 'disconnected')
+        updateBots()
+        return
+      }
+      let stopped = false
+      const client = openHostLogicalClient(host, (entry) => connectionLogStore.append(host.id, entry))
       const usage = openHomeUsage(client, host.id, publishUsage)
       usageByHost.set(host.id, usage)
       automationsByHost.set(host.id, openAutomations(client))
@@ -177,20 +189,27 @@ export function watchHomeFeed(publish, publishUsage, publishBots) {
       let botGeneration
       let view = { id: host.id, connected: false, worktreeCount: -1, activeCount: -1,
         machine: host.lastKnownMachineName ?? '', bots: [], agents: [] }
+      function publishStatus() {
+        if (stopped) return
+        const state = client.getState()
+        const connection = client.isPairingRejected() ? 'auth-failed' :
+          state === 'connected' ? client.getActivePath() || state : state
+        publish({ ...view, connection })
+      }
       function refresh(afterPending = false) {
         if (pending) return afterPending === true ? pending.then(() => refresh()) : pending
-        if (disposed || client.getState() !== 'connected') return Promise.resolve()
+        if (stopped || client.getState() !== 'connected') return Promise.resolve()
         const generation = client.getGeneration()
         pending = (async () => {
           try {
             const result = await readHomeOverview(client, host, counts)
-            if (!disposed && client.getState() === 'connected' && generation === client.getGeneration()) {
+            if (!stopped && client.getState() === 'connected' && generation === client.getGeneration()) {
               counts = result.counts
               readGeneration = generation
               agentViews.set(host.id, { live: true, info: result.info })
               view = result.view
-              publish(view)
-            if (botReads.size) updateBots()
+              publishStatus()
+              if (botReads.size) updateBots()
             }
           } catch {
             // Keep the last proven counts when a refresh fails.
@@ -198,28 +217,28 @@ export function watchHomeFeed(publish, publishUsage, publishBots) {
         })()
         return pending
       }
-      feeds.set(host.id, { client, refresh, current: () => !disposed && client.getState() === 'connected' && readGeneration === client.getGeneration() })
+      feeds.set(host.id, { client, refresh, current: () => !stopped && client.getState() === 'connected' && readGeneration === client.getGeneration() })
       async function refreshBots() {
-        if (disposed || client.getState() !== 'connected') return
+        if (stopped || client.getState() !== 'connected') return
         const generation = client.getGeneration()
         if (botGeneration === generation) return
         botGeneration = generation
         try {
           const result = await readHomeBots(client, host.id)
-          if (!disposed && client.getState() === 'connected' && generation === client.getGeneration()) {
+          if (!stopped && client.getState() === 'connected' && generation === client.getGeneration()) {
             states.set(host.id, 'connected')
             botReads.set(host.id, result)
             updateBots()
           }
         } catch {
-          if (!disposed && generation === client.getGeneration()) {
+          if (!stopped && generation === client.getGeneration()) {
             botReads.delete(host.id)
             updateBots()
           }
         } finally { if (botGeneration === generation) botGeneration = undefined }
       }
       const offState = client.onStateChange((state) => {
-        if (disposed) return
+        if (stopped) return
         states.set(host.id, state)
         if (state === 'connected') { view = { ...view, connected: true }; void refresh(true); void refreshBots() }
         else {
@@ -228,17 +247,43 @@ export function watchHomeFeed(publish, publishUsage, publishBots) {
           if (agents) agentViews.set(host.id, { ...agents, live: false })
           view = { ...view, connected: false, bots: [], agents: [] }
         }
-        publish(view)
+        publishStatus()
         updateBots()
       })
+      const offPath = client.onConnectionPathChange?.(publishStatus)
       states.set(host.id, client.getState())
+      publishStatus()
       const interval = setInterval(() => { void refresh(); void refreshBots() }, 10000)
       const offRevival = subscribeConnectionRevivalTriggers((reason) => client.notifyForeground(reason))
       if (client.getState() === 'connected') { void refresh(); void refreshBots() }
-      stops.push(() => { offState(); offRevival(); clearInterval(interval); usage.dispose(); client.close() })
+      stops.set(host.id, () => {
+        stopped = true
+        offState()
+        offPath?.()
+        offRevival()
+        clearInterval(interval)
+        usage.dispose()
+        client.close()
+        for (const map of [stops, feeds, usageByHost, automationsByHost, botReads, agentViews, states]) map.delete(host.id)
+      })
     }
+    updateHost = id => {
+      const host = hosts.find(item => item.id === id)
+      if (host) open(host)
+    }
+    for (const host of hosts) open(host)
   }).catch(() => {})
   return {
+    setPaused(id, value) {
+      if (disposed) return
+      if (value) blocked.add(id)
+      else blocked.delete(id)
+      updateHost?.(id)
+    },
+    voiceSettings(id) {
+      const client = feeds.get(id)?.client
+      return client?.getState() === 'connected' ? voiceSettings(client) : undefined
+    },
     refreshUsage(id) { return usageByHost.get(id)?.refresh() },
     automations(id) { return automationsByHost.get(id) },
     terminalFit(id) {
@@ -274,13 +319,8 @@ export function watchHomeFeed(publish, publishUsage, publishBots) {
     },
     dispose() {
       disposed = true
-      for (const stop of stops) stop()
-      usageByHost.clear()
-      automationsByHost.clear()
-      feeds.clear()
-      agentViews.clear()
-      botReads.clear()
-      states.clear()
+      for (const stop of stops.values()) stop()
+      updateHost = undefined
     }
   }
 }
@@ -308,13 +348,23 @@ export async function readConnectionLog(id) {
   return formatConnectionLogHistory(connectionLogStore.get(id))
 }
 
+function voiceSettings(client) {
+  const speech = nativeVoiceSettingsOperations(client)
+  return {
+    voice: () => speech.load(),
+    setVoiceEnabled: (enabled) => speech.configure({ enabled }),
+    setVoiceMode: (mode) => speech.configure(dictationShortcutModeSettings(mode)),
+    voiceModel: (operation, modelId) => operation === 'download' ? speech.download(modelId)
+      : operation === 'delete' ? speech.delete(modelId) : speech.configure({ modelId })
+  }
+}
+
 export async function openDesktop(context, hostId, callbacks) {
   const host = (await loadHosts()).find((entry) => entry.id === hostId)
   if (!host) throw new Error('无法读取此电脑的配对凭据。')
   recordConnectionClientSessionStart(hostId)
   const client = openHostLogicalClient(host, (entry) => connectionLogStore.append(hostId, entry))
   const device = createDeviceVerbs(context, client, callbacks.keepScreenOn)
-  const speech = nativeVoiceSettingsOperations(client)
   const operations = openWorkspaceOperations(client, host.deviceToken, device, hostId)
   let viewedHref = null
   let shown = true
@@ -355,11 +405,7 @@ export async function openDesktop(context, hostId, callbacks) {
     terminalFit: () => readTerminalAutoRestoreFitMs(client),
     setTerminalFit: (ms) => saveTerminalAutoRestoreFitMs(client, ms),
     hostUpdate: (action) => runHostUpdate(client, action),
-    voice: () => speech.load(),
-    setVoiceEnabled: (enabled) => speech.configure({ enabled }),
-    setVoiceMode: (mode) => speech.configure(dictationShortcutModeSettings(mode)),
-    voiceModel: (operation, modelId) => operation === 'download' ? speech.download(modelId)
-      : operation === 'delete' ? speech.delete(modelId) : speech.configure({ modelId }),
+    ...voiceSettings(client),
     viewing(worktreeId) {
       viewedHref = worktreeId ? `/h/${encodeURIComponent(hostId)}/session/${encodeURIComponent(worktreeId)}` : null
     },

@@ -1,3 +1,5 @@
+import { desktopRevision, desktopVersion } from '../mobile-harmony/upstream.js'
+import { ChatTail } from '../entry/src/main/ets/orca/ChatTail.ts'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -34,6 +36,8 @@ test('native runtime loads with Harmony string encoding and without browser or N
   const native = { exports: {} }
   runInNewContext(loadRuntime, { setTimeout, clearTimeout })(native, native.exports, requirePlatform)
   assert.equal(typeof native.exports.startMobile, 'function')
+  assert.equal(native.exports.desktopRevision, desktopRevision)
+  assert.equal(native.exports.desktopVersion, desktopVersion)
 })
 
 test('startup reaches native storage when Function.apply requires an argument array', async () => {
@@ -72,6 +76,13 @@ test('native startup loads home data and can dial without a browser clock', asyn
   nativePlatform.set('@ohos.file.fs', {
     statSync: () => ({ isDirectory: () => true }), listFileSync: () => []
   })
+  let latest = 'v0.3.1'
+  let released = 0
+  nativePlatform.set('@ohos.net.http', { createHttp: () => ({
+    request: async () => ({ responseCode: 200, result: JSON.stringify({ draft: false, prerelease: false,
+      tag_name: latest, assets: [{ name: 'preview.hap' }] }) }),
+    destroy: () => { released++ }
+  }) })
   const notices = []
   nativePlatform.set('@ohos.notificationManager', {
     SlotType: { SOCIAL_COMMUNICATION: 1, SERVICE_INFORMATION: 2 }, ContentType: { NOTIFICATION_CONTENT_BASIC_TEXT: 1 },
@@ -92,9 +103,34 @@ test('native startup loads home data and can dial without a browser clock', asyn
   await native.exports.startMobile({ cacheDir: '/sandbox/cache', filesDir: '/sandbox/files' }, (step) => steps.push(step))
   assert.deepEqual(steps, ['读取本机设置', '准备本机文件目录', '准备会话缓存'])
   assert.equal((await native.exports.pairedHosts()).length, 0)
-  assert.equal((await native.exports.readSettings()).appearance, 'dark')
-  assert.equal((await native.exports.readSettings()).defaultSessionView, 'terminal')
-  await native.exports.saveSetting({}, 'defaultSessionView', 'true')
+  const settings = await native.exports.readSettings()
+  assert.equal(settings.appearance, 'dark')
+  assert.equal(native.exports.settingsLocale('system'), 'zh')
+  assert.ok(settings.locales.some(item => item.value === 'en'))
+  for (const { value, label } of settings.locales) {
+    assert.ok(label)
+    assert.equal(native.exports.settingsLocale(value), value)
+    if (value === 'zh') continue
+    const labels = JSON.parse(readFileSync(`entry/src/main/resources/rawfile/orca-mobile/labels/${value}.json`))
+    for (const title of ['设置', '语言', '已配对的电脑', '外观', '通知', '动态', '智能体默认视图', '终端布局', 'systemWithCurrent']) assert.ok(labels[title])
+    if (value === 'en') assert.equal(labels['设置'], 'Settings')
+  }
+  assert.equal(settings.defaultSessionView, 'terminal')
+  await native.exports.saveSetting({}, 'language', 'en')
+  assert.equal((await native.exports.readSettings()).language, 'en')
+  await native.exports.saveSetting({}, 'language', 'system')
+  assert.equal((await native.exports.readSettings()).language, 'system')
+  await native.exports.saveSetting({}, 'compactFolders', 'true')
+  assert.equal((await native.exports.readSettings()).compactFolders, true)
+  for (const [font, face] of [['fira-code', 'FiraCode'], ['geist-mono', 'GeistMono'], ['jetbrains-mono', 'JetBrainsMono']]) {
+    await native.exports.saveSetting({}, 'terminal-font', font)
+    assert.equal((await native.exports.readSettings()).terminalFontFace, face)
+    assert.equal(readFileSync(`entry/src/main/resources/rawfile/fonts/${face}.ttf`).readUInt32BE(), 0x10000)
+  }
+  await native.exports.saveSetting({}, 'terminalSize', '20')
+  await native.exports.saveSetting({}, 'terminal-reset', 'true')
+  assert.notEqual((await native.exports.readSettings()).terminalSize, 20)
+  await native.exports.saveSetting({}, 'defaultSessionView', 'chat')
   const preferences = native.exports.openWorkspaceOperations({}, '', {}, 'host-a')
   const workspace = { id: 'repo::topic', executionHost: 'runtime:a' }
   await preferences.setTerminalChatView(workspace, 'tab', 'terminal')
@@ -106,6 +142,13 @@ test('native startup loads home data and can dial without a browser clock', asyn
   assert.equal((await preferences.terminalChatViews({ ...workspace, executionHost: 'runtime:b' })).tabs.length, 0)
   await checkChatDraftRecovery(native.exports.openWorkspaceOperations)
   await checkNotificationCatchup(native.exports.subscribeLiveNotifications, values, notices)
+  assert.equal(await native.exports.sendTestNotification(), true)
+  assert.equal(notices.at(-1), 'Orca')
+  assert.equal(await native.exports.checkHarmonyUpdate('0.3.0'), 'v0.3.1')
+  assert.equal(await native.exports.checkHarmonyUpdate('0.3.1'), '')
+  latest = 'unrecognized'
+  await assert.rejects(native.exports.checkHarmonyUpdate('0.3.0'), /Invalid release/)
+  assert.equal(released, 3)
   const saveKey = (input) => native.exports.saveSetting({}, 'terminalKeys', JSON.stringify(input))
   assert.equal((await native.exports.readSettings()).smartRail, true)
   await saveKey({ action: 'smartRail', visible: false })
@@ -154,22 +197,24 @@ test('the native pairing screen recognizes desktop codes and deep links', () => 
   assert.equal(pairCodeValid(encoded({ relay: { v: 1 } })), false)
 })
 
-test('the Harmony socket is writable to the upstream authentication queue after open', async () => {
+test('Harmony writes one frame at a time and drops queued frames when disconnected', async () => {
   const { outputFiles: [adapter] } = buildSync({
     stdin: {
       resolveDir: process.cwd(),
       contents: `export { WebSocket } from './mobile-harmony/platform/globals.js'
-        export { createWsOutboundBackpressureQueue } from './.upstream/6d1c1d05c733b7ba27685e586c5b0e9927803654/src/shared/network/websocket/ws-outbound-backpressure-queue.ts'`
+        export { createWsOutboundBackpressureQueue } from './.upstream/${desktopRevision}/src/shared/network/websocket/ws-outbound-backpressure-queue.ts'`
     },
     bundle: true, format: 'cjs', external: ['@ohos.*'], write: false
   })
   const fixture = { exports: {} }
   const sent = []
+  let complete
   const handlers = new Map()
   const nativeSocket = {
     on: (event, handler) => handlers.set(event, handler),
+    off: (event) => handlers.delete(event),
     async connect() { handlers.get('open')(undefined, {}); return true },
-    async send(frame) { sent.push(frame); return true }
+    send(frame) { sent.push(frame); return new Promise((resolve) => { complete = resolve }) }
   }
   runInThisContext(`(function(module, exports, require) {${adapter.text}\n})`)(fixture, fixture.exports,
     (name) => name === '@ohos.net.webSocket' ? { createWebSocket: () => nativeSocket } : requirePlatform(name))
@@ -184,7 +229,20 @@ test('the Harmony socket is writable to the upstream authentication queue after 
   try {
     await new Promise((resolve) => socket.addEventListener('open', resolve))
     queue.enqueue('fixture authentication frame')
+    const bytes = new Uint8Array([1, 2])
+    socket.send(bytes.buffer)
+    bytes[0] = 3
+    socket.send('old connection')
     assert.deepEqual(sent, ['fixture authentication frame'])
+    complete(true)
+    await new Promise(setImmediate)
+    assert.deepEqual([...new Uint8Array(sent[1])], [1, 2])
+    assert.equal(socket.bufferedAmount, 2 + 'old connection'.length)
+    handlers.get('close')(null, { code: 1006 })
+    complete(true)
+    await new Promise(setImmediate)
+    assert.equal(sent.length, 2)
+    assert.equal(socket.bufferedAmount, 0)
   } finally {
     queue.dispose()
   }
@@ -318,15 +376,22 @@ async function checkChatDraftRecovery(openOperations) {
   let confirm
   let mode = 'pending'
   const requests = []
+  const bodies = []
   const chats = []
-  function open(sessionId, host = 'desktop-a') {
-    const { client, publish } = desktopStub({ 'agentSession.hold': {}, 'agentSession.release': {} })
+  function open(sessionId, host = 'desktop-a', recorded) {
+    const { client, publish, setState } = desktopStub({
+      'agentSession.hold': {}, 'agentSession.release': {}, 'agentSession.options': {},
+      'status.get': { capabilities: ['agent-session.send-skills.v1', 'agent-session.send-recorded.v1'] },
+      'agentSession.sendRecorded': ({ clientMessageId }) => ({ recorded: clientMessageId === recorded }),
+      'agentSession.commands': { commands: [{ kind: 'skill', name: 'review', path: '/repo/review/SKILL.md' }] }
+    })
     const send = client.sendRequest
     client.sendRequest = async (method, params, options) => {
       if (method !== 'agentSession.send') return send(method, params, options)
       options.beforeSend()
       const { clientOperationId } = params.envelope
       requests.push(clientOperationId)
+      bodies.push(params.body)
       if (mode === 'unknown') return { ok: true, result: { ok: true, value: {} } }
       if (mode === 'pending') await new Promise((resolve) => { confirm = resolve })
       return { ok: true, result: { ok: true, value: { clientMessageId: clientOperationId,
@@ -335,13 +400,13 @@ async function checkChatDraftRecovery(openOperations) {
     const chat = openOperations(client, '', {}, host)
       .chat({ id: 'workspace' }, { sessionId, agent: 'codex' }, () => {}, () => {})
     chats.push(chat)
-    const ready = async () => {
+    const ready = async (submissions = []) => {
       await new Promise(setImmediate)
       publish('agentSession.subscribe', { type: 'snapshot', sessionId, fence: 7,
-        page: { sessionId, epoch: 'draft', items: [], submissions: [], removedItemIds: [], hasOlder: false,
+        page: { sessionId, epoch: 'draft', items: [], submissions, removedItemIds: [], hasOlder: false,
           window: { oldest: null, newest: null, nextCursor: null } } })
     }
-    return { chat, ready }
+    return { chat, ready, setState }
   }
   try {
     const first = open('A')
@@ -394,7 +459,83 @@ async function checkChatDraftRecovery(openOperations) {
     await late
     assert.equal(cleared, 1)
     assert.equal(await visible.chat.readDraft(), '')
+
+    const { appendNativeChatQuote, formatNativeChatQuote } = bundle.exports
+    const note = appendNativeChatQuote('请检查', formatNativeChatQuote('第一行\n第二行'))
+    const trigger = '/ ' + note
+    const [skill] = await visible.chat.skills(trigger, 1)
+    const { draft } = visible.chat.pickSkill(trigger, 1, skill.id)
+    assert.equal(draft, '$review 请检查\n\n> 第一行\n> 第二行\n\n')
+    await visible.chat.saveDraft(draft)
+    mode = 'unknown'
+    await assert.rejects(visible.chat.send(draft), /未确认/)
+    const quotedId = requests.at(-1)
+    const quotedBody = bodies.at(-1)
+    assert.equal(quotedBody.blocks[0].text, draft.trimEnd())
+    assert.deepEqual(structuredClone(quotedBody.skills), [{ name: 'review', path: '/repo/review/SKILL.md' }])
+    visible.chat.dispose()
+    const restored = open('A')
+    await restored.ready()
+    await new Promise(setImmediate)
+    assert.equal(await restored.chat.readDraft(), draft)
+    mode = 'accepted'
+    await restored.chat.send(draft)
+    assert.equal(requests.at(-1), quotedId)
+    assert.deepEqual(bodies.at(-1), quotedBody)
+    assert.equal(await restored.chat.readDraft(), '')
+    const [again] = await restored.chat.skills('$rev', 4)
+    const selected = restored.chat.pickSkill('$rev', 4, again.id)
+    await restored.chat.saveDraft(selected.draft)
+    await restored.chat.saveDraft('已移除技能')
+    await restored.chat.saveDraft(draft)
+    await restored.chat.send(draft)
+    assert.equal(bodies.at(-1).skills, undefined)
     assert.equal(await other.readDraft(), 'B 中文')
+
+    mode = 'unknown'
+    const lost = open('lost')
+    await lost.ready()
+    await lost.chat.saveDraft('回执丢失')
+    let settled = 0
+    await assert.rejects(lost.chat.send('回执丢失', [], () => { settled++ }), /未确认/)
+    const count = requests.length
+    const row = { clientMessageId: requests.at(-1), dispatchState: 'accepted', fence: 7,
+      payloadFingerprint: 'fingerprint', reason: null, submittedAt: 1, resolvedAt: 2 }
+    lost.setState('reconnecting')
+    lost.setState('connected')
+    await lost.ready([{ ...row, reason: 'durable_send_submission_missing' }])
+    assert.equal(settled, 0)
+    await lost.ready([row])
+    assert.equal(settled, 1)
+    assert.equal(await lost.chat.readDraft(), '')
+    assert.equal(requests.length, count)
+
+    await lost.chat.saveDraft('同文')
+    await assert.rejects(lost.chat.send('同文'), /未确认/)
+    const next = { ...row, clientMessageId: requests.at(-1) }
+    lost.chat.dispose()
+    const matching = open('lost')
+    await matching.ready([next])
+    assert.equal(await matching.chat.readDraft(), '')
+    assert.equal(await matching.chat.readDraft(), '')
+    await matching.chat.saveDraft('同文')
+    await assert.rejects(matching.chat.send('同文'), /未确认/)
+    const edited = { ...row, clientMessageId: requests.at(-1) }
+    matching.chat.dispose()
+    const reopened = open('lost')
+    assert.equal(await reopened.chat.readDraft(() => { settled++ }), '同文')
+    await reopened.chat.saveDraft('同文')
+    await reopened.ready([edited])
+    assert.equal(settled, 1)
+    assert.equal(await reopened.chat.readDraft(), '同文')
+    await assert.rejects(reopened.chat.send('同文'), /未确认/)
+    reopened.chat.dispose()
+    const paged = open('lost', 'desktop-a', requests.at(-1))
+    assert.equal(await paged.chat.readDraft(() => { settled++ }), '同文')
+    await paged.ready()
+    await new Promise(setImmediate)
+    assert.equal(settled, 2)
+    assert.equal(await paged.chat.readDraft(), '')
   } finally {
     confirm?.()
     chats.forEach((chat) => chat.dispose())
@@ -605,6 +746,25 @@ test('webhook chat card copies a URL only from the owning bot workspace', async 
   } finally { elsewhere.dispose(); owner.dispose() }
 })
 
+test('Harmony terminal starts and resets without a system structuredClone', async () => {
+  const native = { exports: {} }
+  runInNewContext(loadRuntime, { setTimeout, clearTimeout, structuredClone: undefined })(native, native.exports, requirePlatform)
+  const { client, publish } = desktopStub({})
+  const desktop = native.exports.openWorkspaceOperations(client, '', {})
+  let rendered
+  const terminal = desktop.terminal({ id: 'repo::main' }, { terminal: 'term-harmony' }, 24, 4, () => rendered?.())
+  try {
+    await new Promise((resolve) => {
+      rendered = resolve
+      publish('terminal.subscribe', { type: 'scrollback', streamId: 1, cols: 24, rows: 4,
+        serialized: '\x1b[?1hbefore\x1bc鸿蒙终端' })
+    })
+    const frame = terminal.frame(0, 4)
+    assert.equal(frame.outputError, '')
+    assert.equal(frame.lines[0].runs.map((run) => run.text).join('').trim(), '鸿蒙终端')
+  } finally { terminal.dispose() }
+})
+
 test('terminal selection copies wide cells, follows scrollback and clears on a new snapshot', async () => {
   const { desktop, publish } = desktopStub({})
   let rendered
@@ -628,6 +788,40 @@ test('terminal selection copies wide cells, follows scrollback and clears on a n
     await output({ type: 'resized', cols: 16, rows: 4, serialized: 'fresh' })
     assert.equal(terminal.frame(0, 4).selection, null)
     assert.equal(terminal.selectionText(), '')
+  } finally { terminal.dispose() }
+})
+
+test('terminal layout respects phone width, orientation and the explicit layout', () => {
+  const { terminalPaneDirection, windowFitsSideBySide } = bundle.exports
+  assert.equal(windowFitsSideBySide(599), false)
+  assert.equal(terminalPaneDirection({ width: 380, height: 760 }, 'side-by-side'), 'column')
+  assert.equal(terminalPaneDirection({ width: 640, height: 800 }, 'auto'), 'column')
+  assert.equal(terminalPaneDirection({ width: 800, height: 640 }, 'auto'), 'row')
+  assert.equal(terminalPaneDirection({ width: 800, height: 640 }, 'stacked'), 'column')
+})
+
+test('terminal predicts only after a confirmed key and never copies speculative text', async () => {
+  const replies = { 'terminal.send': { send: { accepted: true, writeSettlement: { outcome: 'accepted' } } } }
+  const { desktop, publish } = desktopStub(replies)
+  const terminal = desktop.terminal({ id: 'repo::main' }, { terminal: 'term-1' }, 40, 10, () => {})
+  const predicted = () => terminal.frame(0, 10).lines.flatMap(row => row.runs).filter(run => run.predicted).map(run => run.text).join('')
+  try {
+    terminal.setEcho('always', 'underline')
+    publish('terminal.subscribe', { type: 'scrollback', streamId: 1, cols: 40, rows: 10, serialized: '$ ' })
+    await new Promise(resolve => setTimeout(resolve, 30))
+    await terminal.send('a', false)
+    assert.equal(predicted(), '')
+    publish('terminal.subscribe', { type: 'data', chunk: 'a' })
+    await new Promise(resolve => setTimeout(resolve, 30))
+    await terminal.send('b', false)
+    assert.equal(predicted(), 'b')
+    terminal.selectAll()
+    assert.equal(terminal.selectionText().trim(), '$ a')
+    terminal.clearSelection()
+    replies['terminal.send'] = { send: { accepted: true, writeSettlement: { outcome: 'unverifiable' } } }
+    await assert.rejects(terminal.send('c', false), /没有确认/)
+    assert.equal(predicted(), '')
+    assert.equal(predicted(), '')
   } finally { terminal.dispose() }
 })
 
@@ -944,6 +1138,28 @@ test('MCP login accepts only the callback for its current desktop attempt and ca
     assert.deepEqual(calls.at(-1).params, { flowId: 'sample-flow' })
     assert.equal(calls.at(-1).method, 'mcpServers.signIn.cancel')
   } finally { mcp.dispose() }
+})
+
+test('chat tail follows reader intent across long replies, paging, and layout corrections', () => {
+  const tail = new ChatTail()
+  tail.measure(350, false)
+  assert.equal(tail.following, true)
+  tail.measure(2, true)
+  assert.equal(tail.following, false)
+  assert.equal(tail.showLatest, false)
+  tail.measure(80, false)
+  assert.equal(tail.showLatest, false)
+  tail.measure(81, false)
+  assert.equal(tail.showLatest, true)
+  tail.measure(0, false)
+  assert.equal(tail.following, false)
+  tail.measure(1, true)
+  assert.equal(tail.following, true)
+  tail.measure(Infinity, true)
+  assert.equal(tail.showLatest, true)
+  tail.jump()
+  assert.equal(tail.following, true)
+  assert.equal(tail.showLatest, false)
 })
 
 test('chat groups consecutive shell and edit activity and keeps raw output out of the transcript', async () => {
@@ -1318,6 +1534,11 @@ test('file explorer expands only opened folders and keeps independent directory 
   assert.deepEqual(fileTreeRows(folders, []).map(({ path }) => path), ['docs', 'README.md'])
   assert.deepEqual(fileTreeRows(folders, ['docs']).map(({ id, depth }) => [id, depth]),
     [['dir:docs', 0], ['file:docs/Guide.md', 1], ['more:docs', 1], ['file:README.md', 0]])
+  const chain = new Map([['', root], ['docs', { entries: [row('ref', true)] }]])
+  assert.deepEqual(fileTreeRows(chain, ['docs'], true).map(({ path, name }) => [path, name]),
+    [['docs/ref', 'docs/ref'], ['docs/ref', ''], ['README.md', 'README.md']])
+  chain.get('docs').hasMore = true
+  assert.equal(fileTreeRows(chain, [], true)[0].path, 'docs')
   const next = await desktop.directory(workspace, 'docs', page.entries[0])
   assert.equal(next.entries[0].path, 'docs/Setup.md')
   assert.deepEqual(calls.at(-1).params, { worktree: 'id:repo::topic', relativePath: 'docs',
@@ -1535,6 +1756,51 @@ test('agent mail keeps merged history and hides only successful unattended quiet
   } finally { chat.dispose() }
 })
 
+test('chat skills use the current catalog and distinguish a picked skill from a same-name command', async () => {
+  const sessionId = 'slash-skill'
+  const { desktop, publish, reconnect, calls } = desktopStub({
+    'agentSession.hold': {}, 'agentSession.release': {},
+    'agentSession.options': { current: { interactionMode: 'default' }, compactInstructions: true, conversationCommands: ['compact'] },
+    'agentSession.commands': { commands: [{ kind: 'skill', name: 'plan', description: 'Custom plan' },
+      { kind: 'skill', name: 'review', path: '/repo/review/SKILL.md' }] },
+    'agentSession.send': ({ envelope }) => ({ ok: true, value: { clientMessageId: envelope.clientOperationId,
+      submission: { dispatchState: 'dispatched' } } })
+  })
+  const workspace = { id: 'repo::topic', executionHost: 'runtime:abc' }
+  const chat = desktop.chat(workspace, { sessionId, agent: 'claude' }, () => {}, assert.fail)
+  try {
+    await new Promise(setImmediate)
+    publish('agentSession.subscribe', { type: 'snapshot', sessionId, fence: 12,
+      page: { sessionId, epoch: 'skills', items: [], submissions: [], removedItemIds: [], hasOlder: false,
+        window: { oldest: null, newest: null, nextCursor: null } } })
+    const commands = await chat.commands()
+    assert(commands.some((row) => row.id === 'plan'))
+    assert.match(commands.find((row) => row.id === 'compact').detail, /instructions/)
+    assert.equal(chat.skillQuery('请检查 /pl', 7), '/pl')
+    assert.equal(chat.skillQuery('$plan', 5), null)
+    const [plan] = await chat.skills('/pl', 3)
+    assert.equal(plan.title, '/plan')
+    assert.throws(() => chat.pickSkill('/rev', 4, plan.id), /已变更/)
+    const picked = chat.pickSkill('/pl', 3, plan.id)
+    assert.equal(picked.draft, '/plan ')
+    await chat.saveDraft(picked.draft)
+    assert.equal((await chat.command(picked.draft, false)).handled, false)
+    await chat.send(picked.draft)
+    const sent = calls.find(({ method }) => method === 'agentSession.send')
+    assert.equal(sent.envelope.executionHost, workspace.executionHost)
+    assert.equal(sent.params.body.blocks[0].text, '/plan')
+    assert.equal(sent.params.body.skills, undefined)
+    chat.pickCommand()
+    await chat.saveDraft('/plan ')
+    assert.equal(chat.isSkillMessage('/plan '), false)
+    const [review] = await chat.skills('/rev', 4)
+    reconnect()
+    assert.throws(() => chat.pickSkill('/rev', 4, review.id), /同步|变更/)
+    assert.equal(calls.filter(({ method }) => method === 'agentSession.commands').length, 1)
+    assert.equal(calls.some(({ method }) => method === 'skills.discover'), false)
+  } finally { chat.dispose() }
+})
+
 test('queued edits preserve image order and send only skills selected in the current session', async () => {
   const sessionId = 'queue-images'
   const image = (path) => ({ type: 'image-ref', path })
@@ -1575,6 +1841,12 @@ test('queued edits preserve image order and send only skills selected in the cur
       page: { sessionId, epoch: 'epoch-1', direction: 'before', items: [], submissions: [], removedItemIds: [],
         window: { oldest: null, newest: null, nextCursor: null }, hasOlder: false, hasNewer: false } })
     await new Promise(setImmediate)
+    assert.equal(chat.skillQuery('看 $HOME', 7), null)
+    const prompt = '请检查 $rev 然后继续'
+    const caret = prompt.indexOf(' 然后')
+    const [choice] = await chat.skills(prompt, caret)
+    assert.equal(choice.title, '$review')
+    assert.equal(chat.pickSkill(prompt, caret, choice.id).draft, '请检查 $review 然后继续')
     const edit = await chat.beginQueueEdit('queued')
     assert.equal(edit.canEditImages, true)
     assert.equal(edit.images.length, 2)
@@ -1592,6 +1864,7 @@ test('queued edits preserve image order and send only skills selected in the cur
     assert.deepEqual(update.params.images, [image('/attachments/b.png'), image('/attachments/new.png')])
     assert.deepEqual(update.params.skills, [{ name: 'review', path: skill.skillFilePath }])
     assert.equal(calls.find(({ method }) => method === 'skills.discover').params.worktreeId, options.id)
+    assert.equal(calls.filter(({ method }) => method === 'skills.discover').length, 1)
     assert.deepEqual(update.params.text.match(/\[Image #\d+\]/g), ['[Image #1]', '[Image #2]'])
     assert.equal(update.params.envelope.expectedRuntimeFence, 7)
     assert.equal(update.envelope.executionHost, options.executionHost)
@@ -4312,11 +4585,11 @@ test('native.media.read reads staged photo bytes asynchronously via readBytes (v
     bundle: true, format: 'cjs', platform: 'browser', write: false,
     external: ['@ohos.*', '@hms.*'],
     inject: [new URL('../mobile-harmony/platform/globals.js', import.meta.url).pathname],
-    nodePaths: [new URL('../.upstream/a00f02cf34e7c0a87f1383e17332879d9230829b/mobile/node_modules', import.meta.url).pathname],
+    nodePaths: [new URL(`../.upstream/${desktopRevision}/mobile/node_modules`, import.meta.url).pathname],
     plugins: [{
       name: 'upstream-alias',
       setup(pluginBuild) {
-        const upstream = new URL('../.upstream/a00f02cf34e7c0a87f1383e17332879d9230829b/', import.meta.url).pathname
+        const upstream = new URL(`../.upstream/${desktopRevision}/`, import.meta.url).pathname
         const plat = new URL('../mobile-harmony/platform/', import.meta.url).pathname
         pluginBuild.onResolve({ filter: /^\.\/locales-compressed\/.*\.generated$/ }, (args) =>
           ({ path: args.path, namespace: 'orca-empty-locale' }))

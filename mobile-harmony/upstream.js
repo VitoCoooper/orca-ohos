@@ -1,0 +1,2 @@
+export const desktopVersion = '1.4.318'
+export const desktopRevision = 'a00f02cf34e7c0a87f1383e17332879d9230829b'

@@ -1,6 +1,8 @@
+import { text } from '@kit.ArkGraphics2D'
 import { showOrcaAlertDialog } from '../theme/OrcaAlertDialog'
-import { common, ConfigurationConstant } from '@kit.AbilityKit'
+import { bundleManager, common, ConfigurationConstant } from '@kit.AbilityKit'
 import { window } from '@kit.ArkUI'
+import { util } from '@kit.ArkTS'
 import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit'
 import { socket } from '@kit.NetworkKit'
 import { hilog } from '@kit.PerformanceAnalysisKit'
@@ -14,8 +16,8 @@ import { OrcaHomeUsage } from './OrcaHomeUsage'
 import { DiagnosticCheck, OrcaSettings } from './OrcaSettings'
 import { OrcaWorkspaces } from './OrcaWorkspaces'
 import {
-  DesktopConnection, HomeFeedRow, HomeFeedSession, HomeHostOverview, HomeUsageView, HomeBotUnavailable, HomeBotsView, HomeAgentOptions, HomeAgentRow, HostUpdateStatus, MobileSettings, NotificationDestination, PairedHost, PairingAttempt, VoiceSetup,
-  desktopVersion, editHost, openDesktop, openDeviceLink, openNotificationSettings, pairedHosts, pairCodeValid, readConnectionLog,
+  DesktopConnection, HomeFeedRow, HomeFeedSession, HomeHostOverview, HomeUsageView, HomeBotUnavailable, HomeBotsView, HomeAgentOptions, HomeAgentRow, HostUpdateStatus, MobileSettings, NotificationDestination, PairedHost, PairingAttempt, VoiceSetup, VoiceSettings,
+  desktopVersion, settingsLocale, editHost, openDesktop, openDeviceLink, openNotificationSettings, pairedHosts, pairCodeValid, readConnectionLog,
   readNetworkSummary, readNotificationLink, readNotificationPermission, readSettings, removePairedHost, saveSetting, setAppForeground, startMobile, startPairCode,
   visibleExternalLink, watchHomeFeed
 } from '../orca/mobile'
@@ -38,7 +40,7 @@ const LOG_TAG = 'OrcaHome'
 const PAIRING_SUCCESS_HOLD_MS = 450
 const CONNECTION_BANNER_DELAY_MS = 1200
 const SCAN_CANCELLED = 1000500002
-const APP_VERSION = '0.2.0'
+const APP_VERSION = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).versionName
 const VOICE_POLL_INTERVAL_MS = 1500
 
 @Entry
@@ -52,6 +54,7 @@ struct OrcaHome {
   @State private homeTab: string = 'feed'
   @State @Watch('updateHomeFeed') private panel: string = 'home'
   @State private loaded: boolean = false
+  @State private showStartupProgress: boolean = false
   @State private startupStep: string = '读取本机设置'
   @State private startupError: string = ''
   @State private startupDetail: string = ''
@@ -83,6 +86,7 @@ struct OrcaHome {
   @State private initialWorkspaceView: string = ''
   @State private workspaceHasBack: boolean = false
   @State private workspaceSession: boolean = false
+  @State @Watch('applySystemBars') private workspaceTerminal: boolean = false
   @State private catalogMenuRequest: string = ''
   private catalogMenuSerial: number = 0
   @State private catalogMenuOpen: boolean = false
@@ -92,9 +96,16 @@ struct OrcaHome {
   @State private showConnectionBanner: boolean = false
   private bannerTimer: number = -1
   @State private link: string = ''
-  @State private prefs?: MobileSettings = undefined
+  @State private labels: Record<string, string> = {}
+  private activeLocale: string = ''
+  @State @Watch('applyLanguage') private prefs?: MobileSettings = undefined
   @State @Watch('updateHomeFeed') private settingsSection: string = ''
   @State private fit: string = ''
+  @State private pausedHosts: string[] = []
+  @State private settingsHost: string = ''
+  @State private voiceHost: string = ''
+  private voiceEpoch: number = 0
+  private logParent: string = ''
   @State private hostFitLabels: Record<string, string> = {}
   @State private voice?: VoiceSetup = undefined
   @State private voiceBusy: boolean = false
@@ -132,21 +143,27 @@ struct OrcaHome {
     { id: 'automations', label: '自动化', icon: $r('app.media.ic_tab_automations'), activeIcon: $r('app.media.ic_tab_automations_active') }
   ]
 
+  private applyLanguage(): void {
+    const locale = settingsLocale(this.prefs?.language ?? 'system')
+    if (!this.ability || this.activeLocale === locale) return
+    try {
+      if (locale === 'zh') this.labels = {}
+      else {
+        const bytes = this.ability.resourceManager.getRawFileContentSync(`orca-mobile/labels/${locale}.json`)
+        this.labels = JSON.parse(util.TextDecoder.create('utf-8').decodeToString(bytes)) as Record<string, string>
+      }
+      this.activeLocale = locale
+    } catch { this.message = '无法读取语言资源。' }
+  }
+
+  private label(text: string): string {
+    return this.labels[text] ?? text
+  }
+
   private computeDark(): boolean {
     if (this.prefs?.appearance === 'dark') return true
     if (this.prefs?.appearance === 'light') return false
     return this.systemDark
-  }
-
-  private resolveTerminalFont(): string {
-    switch (this.prefs?.terminalFont.font) {
-      case 'menlo': return 'Menlo, monospace'
-      case 'courier-new': return 'Courier New, monospace'
-      case 'jetbrains-mono': return 'JetBrains Mono, monospace'
-      case 'fira-code': return 'Fira Code, monospace'
-      case 'geist-mono': return 'Geist Mono, monospace'
-      default: return 'monospace'
-    }
   }
 
   private resolveChatFont(): string {
@@ -172,11 +189,17 @@ struct OrcaHome {
     return Math.max(base, this.titleBarHeight)
   }
 
+  private pageBackground(): string {
+    if (this.panel === 'workspace' && this.workspaceTerminal) return this.theme.terminalBg
+    return this.panel === 'settings' || this.panel === 'edit' ? this.theme.groupedPage : this.theme.bgBase
+  }
+
   private applySystemBars(): void {
     const win = this.window
     if (!win) return
-    const barBg = (this.panel === 'settings' || this.panel === 'edit') ? this.theme.groupedPage : this.theme.bgBase
-    const barFg = this.theme.textPrimary
+    const terminal = this.panel === 'workspace' && this.workspaceTerminal
+    const barBg = this.pageBackground()
+    const barFg = terminal ? this.theme.terminalFg : this.theme.textPrimary
     try {
       win.setWindowSystemBarProperties({
         statusBarColor: barBg,
@@ -190,7 +213,7 @@ struct OrcaHome {
     if (deviceInfo.deviceType === '2in1') {
       try {
         win.setDecorButtonStyle({
-          colorMode: this.computeDark()
+          colorMode: terminal || this.computeDark()
             ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK
             : ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT
         })
@@ -202,6 +225,10 @@ struct OrcaHome {
 
   aboutToAppear(): void {
     this.alive = true
+    const fonts = text.FontCollection.getGlobalInstance()
+    fonts.loadFontSync('JetBrainsMono', $rawfile('fonts/JetBrainsMono.ttf'))
+    fonts.loadFontSync('FiraCode', $rawfile('fonts/FiraCode.ttf'))
+    fonts.loadFontSync('GeistMono', $rawfile('fonts/GeistMono.ttf'))
     this.theme = resolveOrcaTheme(this.computeDark())
     this.ability = this.getUIContext().getHostContext() as common.UIAbilityContext
     setAppForeground(this.foreground)
@@ -244,6 +271,11 @@ struct OrcaHome {
     this.startupDetail = ''
     this.showStartupDetail = false
     this.message = ''
+    // 仅慢启动时显示进度，避免与系统启动图标的淡出动画重叠。
+    this.showStartupProgress = false
+    const progressTimer = setTimeout(() => {
+      if (this.alive) this.showStartupProgress = true
+    }, 300)
     try {
       await startMobile(context, (step: string) => { if (this.alive) this.startupStep = step })
       if (!this.alive) return
@@ -266,6 +298,8 @@ struct OrcaHome {
         this.startupError = `${this.startupStep}失败，请重试。`
         this.startupDetail = detail
       }
+    } finally {
+      clearTimeout(progressTimer)
     }
   }
 
@@ -283,16 +317,21 @@ struct OrcaHome {
     setAppForeground(this.foreground)
     this.desktop?.setForeground(this.foreground && this.panel === 'workspace')
     this.updateHomeFeed()
+    if (this.foreground && this.loaded) this.applyLanguage()
     if (this.foreground && this.panel === 'settings') {
       if (this.settingsSection === 'notifications' || !this.settingsSection) this.refreshNotificationPermission()
-      if (this.settingsSection === 'voice') this.syncVoicePoll()
+      if (this.settingsSection === 'voice') {
+        this.selectVoiceHost()
+        this.syncVoicePoll()
+      }
     } else if (!this.foreground) {
       this.stopVoicePoll()
     }
   }
 
   private updateHomeFeed(): void {
-    const keepForTerminalSettings = this.panel === 'settings' && this.settingsSection === 'terminal' && !this.desktop
+    const keepForTerminalSettings = this.panel === 'settings' && ((!this.desktop &&
+      ['', 'terminal', 'voice', 'log'].includes(this.settingsSection)) || ['hosts', 'host'].includes(this.settingsSection))
     const keepForHostEdit = this.panel === 'edit' && !(this.desktop && this.selected && this.hostId === this.selected.id)
     if (!this.alive || !this.loaded || !this.foreground ||
       (this.panel !== 'home' && !keepForTerminalSettings && !keepForHostEdit) || this.hosts.length === 0) {
@@ -309,6 +348,7 @@ struct OrcaHome {
         (!this.hostFitLabels[view.id] || this.hostFitLabels[view.id] === '离线')) {
         void this.loadHostFit(view.id)
       }
+      if (this.panel === 'settings' && this.settingsSection === 'voice') this.selectVoiceHost()
       if (this.panel === 'edit' && view.connected && this.selected?.id === view.id && !this.hostUpdate && !this.hostUpdateBusy) {
         void this.runHostUpdate(view.id, 'status')
       }
@@ -317,7 +357,7 @@ struct OrcaHome {
       this.homeUsage = [...this.homeUsage.filter((row) => row.id !== view.id), {
         id: view.id, state: view.state, refreshing: view.refreshing, sections: view.sections, stats, refreshFailed: view.refreshFailed
       }]
-    }, (view: HomeBotsView) => { this.homeBots = view })
+    }, (view: HomeBotsView) => { this.homeBots = view }, this.desktop ? [...this.pausedHosts, this.hostId] : this.pausedHosts)
   }
 
   private clearLiveUsage(): void {
@@ -369,7 +409,10 @@ struct OrcaHome {
     this.pairPasteOpen = false
     if (this.panel === 'pair') this.cancelPairing()
     this.desktop?.setForeground(false)
-    this.backPanel = this.hostId ? 'workspace' : 'home'
+    if (this.panel !== 'pair' || panel !== 'pair') {
+      this.backPanel = this.panel === 'settings' && (panel === 'pair' || panel === 'edit') ? 'settings' :
+        this.hostId ? 'workspace' : 'home'
+    }
     this.message = ''
     this.panel = panel
     this.applySystemBars()
@@ -382,9 +425,12 @@ struct OrcaHome {
       if (fromLink) { this.goHome(); return }
     }
     if (this.panel === 'settings' && this.settingsSection) {
-      if (this.settingsSection === 'voice') this.stopVoicePoll()
+      if (this.settingsSection === 'voice') { this.stopVoicePoll(); this.voiceEpoch++; this.voiceBusy = false; this.voice = undefined }
       if (this.settingsSection === 'about') this.linkError = false
-      if (this.settingsSection === 'terminal-keys') this.settingsSection = 'terminal'
+      if (this.settingsSection === 'terminal-keys' || this.settingsSection === 'terminal-font') this.settingsSection = 'terminal'
+      else if (this.settingsSection === 'language') this.settingsSection = 'appearance'
+      else if (this.settingsSection === 'host') this.settingsSection = 'hosts'
+      else if (this.settingsSection === 'log') { this.settingsSection = this.logParent; this.diagnosticsHostId = '' }
       else if (this.settingsSection.startsWith('troubleshoot-issue:')) this.settingsSection = 'troubleshoot'
       else if (this.settingsSection.startsWith('about-license:')) this.settingsSection = 'about-licenses'
       else if (this.settingsSection === 'about-licenses') this.settingsSection = 'about'
@@ -398,6 +444,7 @@ struct OrcaHome {
     this.diagnosticsHostId = ''
     this.message = ''
     this.panel = this.backPanel
+    if (this.backPanel === 'settings') this.backPanel = this.hostId ? 'workspace' : 'home'
     this.applySystemBars()
     if (this.panel === 'workspace') this.desktop?.setForeground(this.foreground)
   }
@@ -615,7 +662,7 @@ struct OrcaHome {
     if (!info.automatic) {
       return `当前 v${info.appVersion} · 该安装方式需在电脑上手动更新`
     }
-    return `当前桌面版本 v${info.appVersion}`
+    return `${this.label('当前桌面版本')} v${info.appVersion}`
   }
 
   private showHostActions(host: PairedHost): void {
@@ -624,13 +671,55 @@ struct OrcaHome {
       message: this.endpointHostLabel(host.endpoint),
       sheets: [
         { title: '编辑电脑', action: () => { this.showHostEdit(host.id) } },
-        { title: '连接日志', action: () => this.showHostDiagnostics(host.id) },
+        { title: '连接日志', action: () => { this.showSettings(''); void this.openLog(host.id) } },
         { title: '移除电脑', action: () => {
           this.selected = host
           this.confirmRemoveHost(host)
         } }
       ]
     }, this.theme)
+  }
+
+  private settingsAction(id: string, action: string): void {
+    if (action === 'scan') { void this.scanFromHome(); return }
+    if (action === 'paste') { this.openPairPaste(); return }
+    const host = this.hosts.find((item: PairedHost) => item.id === id)
+    if (!host) return
+    if (action === 'credentials') {
+      void this.loadHosts().catch(() => { this.message = '无法读取配对的电脑。' })
+      return
+    }
+    if (action === 'show') { this.settingsHost = id; this.settingsSection = 'host' }
+    if (action === 'edit') void this.showHostEdit(id)
+    if (action === 'remove') this.confirmRemoveHost(host)
+    if (action === 'log') void this.openLog(id)
+    if (action === 'disconnect' || action === 'retry') {
+      this.pausedHosts = this.pausedHosts.filter((key: string) => key !== id)
+      if (action === 'disconnect') this.pausedHosts = [...this.pausedHosts, id]
+      this.homeFeed = this.homeFeed.filter((row: HomeHostOverview) => row.id !== id)
+      this.homeUsage = this.homeUsage.filter((row: HomeUsageView) => row.id !== id)
+      if (id === this.hostId && this.desktop) {
+        if (action === 'retry') { this.desktop.retry(); return }
+        this.disposeWorkspace()
+        this.hostId = ''
+        this.notification = undefined
+        this.backPanel = 'home'
+      }
+      if (this.homeFeedSession) this.homeFeedSession.setPaused(id, action === 'disconnect')
+      else this.updateHomeFeed()
+    }
+  }
+
+  private async openLog(id: string): Promise<void> {
+    if (!id) { this.message = '尚未配对电脑，暂无连接日志。'; return }
+    if (this.settingsSection !== 'log') this.logParent = this.settingsSection
+    this.settingsSection = 'log'
+    this.diagnosticsHostId = id
+    this.log = ''
+    try {
+      const value = await readConnectionLog(id)
+      if (id === this.diagnosticsHostId && this.settingsSection === 'log') this.log = value || '暂无日志记录。'
+    } catch { this.message = '无法读取连接日志。' }
   }
 
   private showHostDiagnostics(hostId: string): void {
@@ -664,6 +753,8 @@ struct OrcaHome {
     if (!host) return
     try {
       await removePairedHost(host.id)
+      if (this.settingsHost === host.id) { this.settingsHost = ''; this.settingsSection = 'hosts' }
+      this.pausedHosts = this.pausedHosts.filter((id: string) => id !== host.id)
       if (host.id === this.hostId) this.goHome()
       else if (this.panel === 'edit') this.leavePanel()
       await this.loadHosts()
@@ -705,6 +796,7 @@ struct OrcaHome {
     this.keepScreenOn(false)
     this.workspaceHasBack = false
     this.workspaceSession = false
+    this.workspaceTerminal = false
     this.opening = false
     this.connection = ''
     this.connectionOutage = false
@@ -726,6 +818,7 @@ struct OrcaHome {
     const context = this.ability
     if (!context) return
     if (this.panel === 'pair') this.cancelPairing()
+    this.pausedHosts = this.pausedHosts.filter((id: string) => id !== hostId)
     if (!replace && this.hostId === hostId && (this.desktop || this.opening)) {
       this.panel = 'workspace'
       this.message = ''
@@ -750,7 +843,10 @@ struct OrcaHome {
         connection: (state: string, path: string, outage: boolean) => {
           if (current()) {
             const next = state === 'connected' && path ? path : state
-            if (next !== this.connection) this.connection = next
+            if (next !== this.connection) {
+              this.connection = next
+              if (this.panel === 'settings' && this.settingsSection === 'voice') this.selectVoiceHost()
+            }
             if (outage !== this.connectionOutage) this.connectionOutage = outage
             this.syncConnectionBanner()
           }
@@ -778,7 +874,7 @@ struct OrcaHome {
   private syncVoicePoll(): void {
     this.stopVoicePoll()
     const inFlight = this.voice?.models.some((model) => model.status === 'downloading' || model.status === 'extracting') ?? false
-    if (!inFlight || !this.alive || !this.foreground || this.panel !== 'settings' || this.settingsSection !== 'voice' || !this.desktop || !this.isConnected()) {
+    if (!inFlight || !this.alive || !this.foreground || this.panel !== 'settings' || this.settingsSection !== 'voice' || !this.voiceConnection()) {
       return
     }
     this.voicePollTimer = setTimeout(() => {
@@ -822,6 +918,8 @@ struct OrcaHome {
   private async runDiagnostics(): Promise<void> {
     if (this.diagnosticStatus === 'running') return
     this.diagnosticStatus = 'running'
+    this.diagnosticChecks = []
+    const locale = this.activeLocale
     const checks: DiagnosticCheck[] = []
     try {
       if (this.hosts.length === 0) {
@@ -834,7 +932,7 @@ struct OrcaHome {
         } else if (unavailable > 0) {
           checks.push({ label: '已配对电脑', status: 'warn', detail: `共 ${this.hosts.length} 台，其中 ${unavailable} 台凭据暂时不可用。` })
         } else {
-          checks.push({ label: '已配对电脑', status: 'pass', detail: `共 ${this.hosts.length} 台，配对凭据均正常。` })
+          checks.push({ label: '已配对电脑', status: 'pass', detail: this.label('共 {{count}} 台，配对凭据均正常。').replace('{{count}}', String(this.hosts.length)) })
         }
       }
 
@@ -862,8 +960,8 @@ struct OrcaHome {
         const liveCount = this.homeFeed.filter((view) => view.connected).length
         checks.push({
           label: '桌面连接',
-          status: liveCount > 0 ? 'pass' : (this.hosts.length > 0 ? 'warn' : 'warn'),
-          detail: liveCount > 0 ? `${liveCount} 台电脑在线。` : (this.hosts.length > 0 ? '当前未打开活跃桌面连接。' : '尚未连接电脑。')
+          status: liveCount > 0 ? 'pass' : 'warn',
+          detail: liveCount > 0 ? this.label('{{count}} 台电脑在线。').replace('{{count}}', String(liveCount)) : (this.hosts.length > 0 ? '当前未打开活跃桌面连接。' : '尚未连接电脑。')
         })
       }
 
@@ -879,13 +977,18 @@ struct OrcaHome {
       if (this.hosts.length > 0 && net.isConnected) {
         const host = this.hosts.find((item) => item.id === this.targetDiagnosticsHostId()) ?? this.hosts[0]
         const probe = await this.probeHostEndpoint(host.endpoint)
-        checks.push({ label: `主机可达性 · ${host.name}`, status: probe.status, detail: probe.detail })
+        checks.push({ label: `${this.label('主机可达性')} · ${host.name}`, status: probe.status, detail: probe.detail })
       }
     } catch {
       checks.push({ label: '诊断执行', status: 'fail', detail: '检查过程出错，请稍后重试。' })
     } finally {
-      this.diagnosticChecks = checks
-      this.diagnosticStatus = 'done'
+      if (locale === this.activeLocale) {
+        this.diagnosticChecks = checks
+        this.diagnosticStatus = 'done'
+      } else {
+        this.diagnosticStatus = 'idle'
+        if (this.panel === 'settings' && this.settingsSection === 'troubleshoot') void this.runDiagnostics()
+      }
     }
   }
 
@@ -902,7 +1005,7 @@ struct OrcaHome {
     try {
       await tcp.connect({ address: { address, port }, timeout: 2500 })
       const ms = Date.now() - start
-      return { label: '', status: 'pass', detail: `${address}:${port} TCP 可达（${ms} ms）` }
+      return { label: '', status: 'pass', detail: `${address}:${port} ${this.label('TCP 可达')} (${ms} ms)` }
     } catch {
       return { label: '', status: 'fail', detail: `无法连接到 ${address}:${port}（超时或被拒绝），请检查同一 Wi-Fi、防火墙或 Tailscale。` }
     } finally {
@@ -938,7 +1041,7 @@ struct OrcaHome {
     this.refreshNotificationPermission()
     if (this.desktop && this.isConnected()) {
       this.desktop.terminalFit().then((ms) => { this.fit = ms === null ? 'none' : String(ms) }).catch(() => {})
-      if (section === 'voice') this.loadVoice()
+      if (section === 'voice') this.selectVoiceHost()
     }
     if (section === 'terminal' && !this.desktop) {
       this.updateHomeFeed()
@@ -960,6 +1063,7 @@ struct OrcaHome {
     const receipt = this.settingsWrite.then(async () => {
       await saveSetting(context, key, value)
       this.prefs = await readSettings()
+      if (key === 'language' && this.settingsSection === 'language') this.settingsSection = 'appearance'
       if (key === 'notifications') this.refreshNotificationPermission()
       this.syncTheme()
     })
@@ -1024,11 +1128,12 @@ struct OrcaHome {
     ]
     showOrcaActionSheet(this.getUIContext(), {
       title: host.name,
-      message: '离开应用时恢复桌面终端尺寸',
+      message: this.label('离开应用时恢复桌面终端尺寸'),
       sheets: choices.map((entry): SheetInfo => ({
-        title: entry[0],
+        title: this.label(entry[0]),
         action: () => {
           void session.setTerminalFit(hostId, entry[1]).then((saved) => {
+            if (session !== this.homeFeedSession) return
             const updated: Record<string, string> = {}
             Object.keys(this.hostFitLabels).forEach((k) => { updated[k] = this.hostFitLabels[k] })
             updated[hostId] = this.formatFitLabel(saved)
@@ -1047,30 +1152,43 @@ struct OrcaHome {
     } catch { this.message = '无法保存桌面终端设置。' }
   }
 
-  private async loadVoice(silent: boolean = false): Promise<void> {
-    if (!this.desktop || this.voiceBusy) return
+  private voiceConnection(): VoiceSettings | undefined {
+    return this.desktop ?? this.homeFeedSession?.voiceSettings(this.voiceHost)
+  }
+
+  private selectVoiceHost(): void {
+    const id = this.desktop ? (this.isConnected() ? this.hostId : '') : this.hosts.find((host: PairedHost) =>
+      !!this.homeFeedSession?.voiceSettings(host.id))?.id ?? ''
+    if (this.voiceHost === id && (this.voice || this.voiceBusy)) return
+    this.voiceEpoch++
+    this.voiceHost = id
+    this.voice = undefined
+    this.voiceBusy = false
+    if (id) void this.loadVoice()
+  }
+
+  private async loadVoice(silent: boolean = false, action: string = '', value: string = ''): Promise<void> {
+    const desktop = this.voiceConnection()
+    if (!desktop || this.voiceBusy) return
+    const epoch = ++this.voiceEpoch
     if (!silent) this.voiceBusy = true
     try {
-      this.voice = await this.desktop.voice()
+      if (action === 'enabled') await desktop.setVoiceEnabled(value === 'true')
+      else if (action === 'mode') await desktop.setVoiceMode(value)
+      else if (action) await desktop.voiceModel(action, value)
+      const setup = await desktop.voice()
+      if (epoch !== this.voiceEpoch) return
+      this.voice = setup
       this.syncVoicePoll()
     } catch {
-      if (!silent) this.message = '无法读取桌面语音设置。'
+      if (!silent && epoch === this.voiceEpoch) this.message = action ? '无法更新桌面语音设置。' : '无法读取桌面语音设置。'
     } finally {
-      if (!silent) this.voiceBusy = false
+      if (epoch === this.voiceEpoch) this.voiceBusy = false
     }
   }
 
-  private async changeVoice(action: string, value: string): Promise<void> {
-    if (!this.desktop || this.voiceBusy) return
-    this.voiceBusy = true
-    try {
-      if (action === 'enabled') await this.desktop.setVoiceEnabled(value === 'true')
-      else if (action === 'mode') await this.desktop.setVoiceMode(value)
-      else await this.desktop.voiceModel(action, value)
-      this.voice = await this.desktop.voice()
-      this.syncVoicePoll()
-    } catch { this.message = '无法更新桌面语音设置。' }
-    finally { this.voiceBusy = false }
+  private changeVoice(action: string, value: string): void {
+    void this.loadVoice(false, action, value)
   }
 
   onBackPress(): boolean {
@@ -1116,13 +1234,23 @@ struct OrcaHome {
     return this.theme.textMuted
   }
 
+  private hostConnections(): Record<string, string> {
+    const states: Record<string, string> = {}
+    for (const view of this.homeFeed) states[view.id] = view.connection ?? (view.connected ? 'connected' : '')
+    if (this.hostId) states[this.hostId] = this.connection
+    return states
+  }
+
   private hostStatusText(host: PairedHost): string {
     if (host.credentialStatus === 'missing') return '配对已失效 · 点击重新配对'
     if (host.credentialStatus === 'temporarily-unavailable') return '凭据暂时不可用'
     const info = this.homeFeed.find((row) => row.id === host.id)
     if (info && info.worktreeCount >= 0) {
       const machine = info.machine && info.machine.trim() !== host.name.trim() ? info.machine : ''
-      return [`${info.worktreeCount} 个工作区`, `${info.activeCount} 个活跃`, machine].filter((part) => !!part).join(' · ')
+      const count = info.worktreeCount
+      const workspaces = this.labels[count === 1 ? 'workspaceCount_one' : 'workspaceCount_other'] ?? '{{count}} 个工作区'
+      const active = this.labels['activeCount'] ?? '{{count}} 个活跃'
+      return [workspaces.replace('{{count}}', String(count)), active.replace('{{count}}', String(info.activeCount)), machine].filter((part) => !!part).join(' · ')
     }
     if (this.hostId === host.id && this.isConnected()) {
       const path = this.connection === 'relay' ? 'Relay' : this.connection === 'tailscale' ? 'Tailscale' : '局域网'
@@ -1146,6 +1274,11 @@ struct OrcaHome {
       return this.settingsSection.slice('about-license:'.length).replace(/\.txt$/i, '')
     }
     switch (this.settingsSection) {
+      case 'hosts': return '已配对的电脑'
+      case 'host': return this.hosts.find((host: PairedHost) => host.id === this.settingsHost)?.name ?? '电脑'
+      case 'log': return '连接日志'
+      case 'terminal-font': return '字体和字号'
+      case 'language': return '语言'
       case 'appearance': return '外观'
       case 'notifications': return '通知'
       case 'voice': return '语音'
@@ -1171,7 +1304,7 @@ struct OrcaHome {
     .borderRadius(12)
     .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
-    .accessibilityText(label)
+    .accessibilityText(this.label(label))
     .stateStyles({
       pressed: { .backgroundColor(this.theme.bgRaised) },
       normal: { .backgroundColor(Color.Transparent) }
@@ -1477,7 +1610,7 @@ struct OrcaHome {
             .justifyContent(FlexAlign.Center)
             .alignItems(VerticalAlign.Center)
 
-            Text('配对桌面')
+            Text(this.label('配对桌面'))
               .fontSize(16)
               .fontColor(this.theme.accentBlue)
           }
@@ -1575,11 +1708,11 @@ struct OrcaHome {
   @Builder
   private feedTabContent() {
     Column() {
-      this.navBar('动态', false, true)
+      this.navBar(this.label('动态'), false, true)
       if (!this.loaded) {
         if (this.startupError) {
           this.startupFailureView()
-        } else {
+        } else if (this.showStartupProgress) {
           Column({ space: 12 }) {
             LoadingProgress().width(30).height(30).color(this.theme.textSecondary)
             Text(`${this.startupStep}…`).fontSize(14).fontColor(this.theme.textSecondary)
@@ -1611,7 +1744,7 @@ struct OrcaHome {
           Column({ space: 16 }) {
             this.feedRows('Bots', this.feedEntries(true), true, 3)
             this.feedRows('活跃', this.feedEntries(false), false, 3)
-            this.hostGroupSection('', '台式机', true)
+            this.hostGroupSection('', this.label('台式机'), true)
             Row({ space: 12 }) {
               Row() {
                 Image($r('app.media.ic_tab_feed')).width(18).height(18).objectFit(ImageFit.Contain)
@@ -1625,8 +1758,8 @@ struct OrcaHome {
               .alignItems(VerticalAlign.Center)
 
               Column({ space: 2 }) {
-                Text('任务').fontSize(16).fontColor(this.theme.textPrimary)
-                Text('浏览你的议题和评审').fontSize(13).fontColor(this.theme.textSecondary)
+                Text(this.label('任务')).fontSize(16).fontColor(this.theme.textPrimary)
+                Text(this.label('浏览你的议题和评审')).fontSize(13).fontColor(this.theme.textSecondary)
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start)
@@ -1740,7 +1873,7 @@ struct OrcaHome {
               .height(24)
               .objectFit(ImageFit.Contain)
               .colorFilter(orcaIconTint(this.homeTab === item.id ? this.theme.textPrimary : this.theme.textMuted))
-            Text(item.label)
+            Text(this.label(item.label))
               .fontSize(10.5)
               .fontWeight(this.homeTab === item.id ? FontWeight.Medium : FontWeight.Regular)
               .fontColor(this.homeTab === item.id ? this.theme.textPrimary : this.theme.textMuted)
@@ -1750,7 +1883,7 @@ struct OrcaHome {
           .height(54)
           .justifyContent(FlexAlign.Center)
           .alignItems(HorizontalAlign.Center)
-          .accessibilityText(item.label)
+          .accessibilityText(this.label(item.label))
           .onClick(() => { this.homeTab = item.id })
         }, (item: HomeTabSpec) => item.id)
       }
@@ -1887,7 +2020,7 @@ struct OrcaHome {
       Row({ space: 8 }) {
         Image($r('app.media.ic_clipboard')).width(17).height(17).objectFit(ImageFit.Contain)
           .colorFilter(orcaIconTint(this.theme.textSecondary))
-        Text('粘贴配对码')
+        Text(this.label('粘贴配对码'))
           .fontSize(15)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.theme.textSecondary)
@@ -1911,12 +2044,12 @@ struct OrcaHome {
   private pairPasteSheet() {
     Column({ space: 8 }) {
       Row() {
-        Button('取消', { type: ButtonType.Normal }).height(44).padding({ left: 8, right: 8 })
+        Button(this.label('取消'), { type: ButtonType.Normal }).height(44).padding({ left: 8, right: 8 })
           .fontSize(15).fontColor(this.theme.textSecondary).backgroundColor(Color.Transparent)
           .onClick(() => { this.pairPasteOpen = false })
-        Text('粘贴配对码').fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.theme.textPrimary)
+        Text(this.label('粘贴配对码')).fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.theme.textPrimary)
           .layoutWeight(1).textAlign(TextAlign.Center)
-        Button('保存', { type: ButtonType.Normal }).height(44).padding({ left: 8, right: 8 })
+        Button(this.label('保存'), { type: ButtonType.Normal }).height(44).padding({ left: 8, right: 8 })
           .fontSize(15).fontColor(this.theme.textPrimary).backgroundColor(Color.Transparent)
           .enabled(this.pairText.trim().length > 0).onClick(() => this.submitPairPaste())
       }.width('100%')
@@ -1926,20 +2059,20 @@ struct OrcaHome {
         .defaultFocus(true).maxLength(32768).enterKeyType(EnterKeyType.Done)
         .onChange((value: string) => { if (this.pairPasteOpen) this.pairText = value })
         .onSubmit(() => this.submitPairPaste())
-      Text('复制电脑上二维码下方显示的配对码').width('100%').fontSize(13).fontColor(this.theme.textSecondary)
+      Text(this.label('复制电脑上二维码下方显示的配对码')).width('100%').fontSize(13).fontColor(this.theme.textSecondary)
     }.width('100%').padding({ left: 16, right: 16, bottom: 16 })
   }
 
   @Builder
   private editPanel() {
     Column() {
-      this.navBar('编辑电脑', true)
+      this.navBar(this.label('编辑电脑'), true)
       Scroll() {
         Column({ space: 16 }) {
           Column() {
             Column({ space: 6 }) {
-              Text('电脑名称').fontSize(13).fontColor(this.theme.textSecondary)
-              TextInput({ text: this.name, placeholder: '留空则使用桌面报告名称' })
+              Text(this.label('电脑名称')).fontSize(13).fontColor(this.theme.textSecondary)
+              TextInput({ text: this.name, placeholder: this.label('留空则使用桌面报告名称') })
                 .fontSize(15)
                 .fontColor(this.theme.textPrimary)
                 .placeholderColor(this.theme.textMuted)
@@ -1955,7 +2088,7 @@ struct OrcaHome {
             Divider().strokeWidth(0.5).color(this.theme.borderSubtle).margin({ left: 14 })
 
             Column({ space: 6 }) {
-              Text('桌面地址').fontSize(13).fontColor(this.theme.textSecondary)
+              Text(this.label('桌面地址')).fontSize(13).fontColor(this.theme.textSecondary)
               TextInput({ text: this.endpoint, placeholder: 'ws://192.168.x.x:port' })
                 .type(InputType.URL)
                 .fontSize(14)
@@ -1975,13 +2108,13 @@ struct OrcaHome {
           .backgroundColor(this.theme.sheetGroup)
           .borderRadius(16)
 
-          this.primaryButton('保存修改', undefined, true, false, () => this.saveHostEdit())
+          this.primaryButton(this.label('保存修改'), undefined, true, false, () => this.saveHostEdit())
 
           Column({ space: 10 }) {
             Row({ space: 12 }) {
               Column({ space: 3 }) {
-                Text('桌面 Orca 更新').fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.theme.textPrimary)
-                Text(this.hostUpdateTitle())
+                Text(this.label('桌面 Orca 更新')).fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.theme.textPrimary)
+                Text(this.label(this.hostUpdateTitle()))
                   .fontSize(13.5)
                   .fontColor(this.hostUpdate?.state === 'error' ? this.theme.statusRed
                     : this.hostUpdate?.state === 'available' || this.hostUpdate?.state === 'downloaded' ? this.theme.accentBlue
@@ -2008,7 +2141,7 @@ struct OrcaHome {
                   .enabled(!this.hostUpdateBusy)
                   .onClick(() => { if (this.selected) void this.runHostUpdate(this.selected.id, 'download') })
               } else if (this.hostUpdate?.state === 'downloaded' && this.hostUpdate.automatic && !this.hostUpdate.installing) {
-                Button('安装并重启', { type: ButtonType.Normal })
+                Button(this.label('安装并重启'), { type: ButtonType.Normal })
                   .height(36)
                   .padding({ left: 14, right: 14 })
                   .borderRadius(10)
@@ -2022,7 +2155,7 @@ struct OrcaHome {
                     }
                   })
               }
-              Button(this.hostUpdateBusy ? '检查中…' : '检查更新', { type: ButtonType.Normal })
+              Button(this.label(this.hostUpdateBusy ? '检查中…' : '检查更新'), { type: ButtonType.Normal })
                 .height(36)
                 .padding({ left: 14, right: 14 })
                 .borderRadius(10)
@@ -2042,7 +2175,7 @@ struct OrcaHome {
 
           Row({ space: 8 }) {
             SymbolGlyph($r('sys.symbol.trash')).fontSize(17).fontColor([this.theme.statusRed])
-            Text('移除配对').fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.theme.statusRed)
+            Text(this.label('移除配对')).fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.theme.statusRed)
           }
           .width('100%')
           .height(48)
@@ -2075,12 +2208,12 @@ struct OrcaHome {
     Column() {
       Row() {
         this.iconButton($r('app.media.ic_chevron_left'), '返回', () => this.onBackPress())
-        Text(this.settingsTitle()).fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.theme.textPrimary)
+        Text(this.settingsSection === 'host' ? this.settingsTitle() : this.label(this.settingsTitle())).fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.theme.textPrimary)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).textAlign(TextAlign.Center).layoutWeight(1)
         if (this.titleRightInset <= 0) Blank().width(44)
       }.width('100%').height(this.topBarHeight(52)).padding({ left: 8, right: 8 + this.titleRightInset }).backgroundColor(this.theme.groupedPage)
       OrcaSettings({
-        settings: this.prefs,
+        settings: this.prefs, labels: this.labels,
         section: this.settingsSection,
         fit: this.fit,
         hostFitLabels: this.hostFitLabels,
@@ -2088,9 +2221,13 @@ struct OrcaHome {
         voiceBusy: this.voiceBusy,
         log: this.log,
         connection: this.connection,
-        hasDesktop: !!this.desktop,
-        hostName: this.hosts.find((host) => host.id === this.hostId)?.name ?? '',
+        hasDesktop: this.settingsSection === 'voice' ? !!this.voiceHost : !!this.desktop,
+        hostName: this.hosts.find((host) => host.id === (this.settingsSection === 'voice' ? this.voiceHost : this.hostId))?.name ?? '',
         hosts: this.hosts,
+        settingsHost: this.settingsHost,
+        hostConnections: this.hostConnections(),
+        pausedHosts: this.pausedHosts,
+        onHostAction: (id: string, action: string) => this.settingsAction(id, action),
         notificationAllowed: this.notificationAllowed,
         notificationChecked: this.notificationChecked,
         linkError: this.linkError,
@@ -2103,13 +2240,14 @@ struct OrcaHome {
           this.stopVoicePoll()
           this.linkError = false
           this.settingsSection = section
+          if (section === 'hosts') this.updateHomeFeed()
           if (section === 'notifications') this.refreshNotificationPermission()
           if (section === 'terminal' && !this.desktop) {
             this.updateHomeFeed()
             this.refreshAllHostFits()
           }
-          if (section === 'voice' && this.desktop && this.isConnected()) this.loadVoice()
-          if (section === 'troubleshoot' && this.diagnosticStatus === 'idle') void this.runDiagnostics()
+          if (section === 'voice') this.selectVoiceHost()
+          if (section === 'troubleshoot') void this.runDiagnostics()
         },
         onChange: (key: string, value: string) => { this.updateSetting(key, value) },
         onSaveTerminalKeys: (value: string) => this.updateSetting('terminalKeys', value),
@@ -2125,11 +2263,7 @@ struct OrcaHome {
         onVoiceModel: (action: string, value: string) => this.changeVoice(action, value),
         onOpenNotificationSettings: () => { void this.openSystemNotificationSettings() },
         onRunDiagnostics: () => { void this.runDiagnostics() },
-        onReadLog: () => {
-          const target = this.targetDiagnosticsHostId()
-          if (!target) { this.message = '尚未配对电脑，暂无连接日志。'; return }
-          readConnectionLog(target).then((value) => { this.log = value || '暂无日志记录。' }).catch(() => { this.message = '无法读取连接日志。' })
-        },
+        onReadLog: () => { void this.openLog(this.targetDiagnosticsHostId()) },
         onCopyLog: () => { void this.copyConnectionLog() },
         onLink: (url: string) => this.openLink(url)
       })
@@ -2246,16 +2380,22 @@ struct OrcaHome {
           usageDisplay: this.prefs?.usageDisplay ?? 'used',
           terminalKeys: this.prefs?.terminalKeys ?? [],
           smartRail: this.prefs?.smartRail ?? false,
+          echoMode: this.prefs?.echoMode ?? 'off', echoStyle: this.prefs?.echoStyle ?? 'underline',
+          compactFolders: this.prefs?.compactFolders ?? false,
           terminalFontSize: this.prefs?.terminalSize ?? 13,
           terminalLineHeight: this.prefs?.terminalFont.lineHeight ?? 1,
-          terminalFontFace: this.resolveTerminalFont(),
+          terminalFontFace: this.prefs?.terminalFontFace ?? 'monospace',
           terminalFontWeight: this.prefs?.terminalFont.weight ?? 400,
-          terminalLayout: this.prefs?.split ?? 'auto',
+          terminalLayout: this.prefs?.split ?? 'auto', labels: this.labels,
+          onTerminalLayout: (layout: string) => { void this.updateSetting('terminalSplit', layout) },
           chatFontSize: this.prefs?.chat.size ?? 14,
           chatFontFace: this.resolveChatFont(),
           chatLineHeight: this.resolveChatLineHeight(),
           onDepth: (canBack: boolean) => { this.workspaceHasBack = canBack },
-          onSessionScreen: (showing: boolean) => { this.workspaceSession = showing },
+          onSessionScreen: (showing: boolean, terminal: boolean) => {
+            this.workspaceSession = showing
+            this.workspaceTerminal = showing && terminal
+          },
           onTextSettings: (section: string) => { this.showSettings(section) },
           onChatFontSize: (size: number) => { void this.updateSetting('chat-size', String(size)) },
           onExit: () => this.goHome(),
@@ -2292,7 +2432,7 @@ struct OrcaHome {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.theme.bgBase)
+    .backgroundColor(this.workspaceTerminal ? this.theme.terminalBg : this.theme.bgBase)
   }
 
   build() {
@@ -2377,7 +2517,7 @@ struct OrcaHome {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.panel === 'settings' || this.panel === 'edit' ? this.theme.groupedPage : this.theme.bgBase)
+    .backgroundColor(this.pageBackground())
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
     .bindSheet($$this.pairPasteOpen, this.pairPasteSheet(), {
       height: SheetSize.FIT_CONTENT,

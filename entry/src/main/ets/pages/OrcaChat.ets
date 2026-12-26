@@ -1,6 +1,7 @@
 import { showOrcaAlertDialog } from '../theme/OrcaAlertDialog'
+import { ChatTail } from '../orca/ChatTail'
 import pasteboard from '@ohos.pasteboard'
-import { ChatAccountUsage, ChatAnswer, ChatAttachment, ChatGoal, ChatImage, ChatMcpRow, ChatMcpView, ChatOption, ChatPrompt, ChatQueueEdit, ChatQueueImage, ChatRow, ChatSession, ChatSnapshot, ChatTool, ChatUsageLimit, formatNativeChatQuote, TerminalTranscriptSession,
+import { ChatAccountUsage, ChatAnswer, ChatAttachment, ChatGoal, ChatImage, ChatMcpRow, ChatMcpView, ChatOption, ChatPrompt, ChatQueueEdit, ChatQueueImage, ChatRow, ChatSession, ChatSnapshot, ChatTool, ChatUsageLimit, appendNativeChatQuote, formatNativeChatQuote, TerminalTranscriptSession,
   botMentionDisplay, ChatBotMention, chatFileMention, ChatMail, ChatMailDestination, ChatQueuedMessage, ChatSelection, DesktopItem, draftAfterShownEdit,
   ChatFileTarget, draftOffset, HomeUsageMeter, insertChatFileMention, shownOffset, vibrate } from '../orca/mobile'
 import { ORCA_DARK_THEME, OrcaTheme } from '../theme/OrcaTheme'
@@ -64,13 +65,12 @@ export struct OrcaChat {
   @Prop fontFace: string = 'sans-serif'
   @Prop lineHeight: number = 21
   @State private draft: string = ''
-  @State private quotedText: string = ''
-  @State private quoteExpanded: boolean = false
   @State private sending: boolean = false
   @State private sendError: string = ''
   @State private openTools: string[] = []
   @State private visibleRows: number = 0
-  @State private atEnd: boolean = true
+  @State private tail: ChatTail = new ChatTail()
+  private viewportHeight: number = 0
   @State private attachments: ChatAttachment[] = []
   @State private pendingAttachment?: ChatAttachment = undefined
   @State private attachmentPreview?: ChatAttachment = undefined
@@ -89,6 +89,7 @@ export struct OrcaChat {
   @State private commandsLoading: boolean = false
   @State private commandNotice: string = ''
   @State private skillMenuOpen: boolean = false
+  @State private skillsOpenedFromSheet: boolean = false
   @State private fileQuery: string | null = null
   @State private fileMatches: DesktopItem[] = []
   @State private fileLoading: boolean = false
@@ -276,9 +277,32 @@ export struct OrcaChat {
   }
 
   private updateRows(): void {
-    const follow = this.atEnd
     this.applyVisibleRows()
-    if (follow && this.visibleRows) this.scroller.scrollToIndex(this.visibleRows - 1, false, ScrollAlign.END)
+    this.pinToTail()
+  }
+
+  private pinToTail(): void {
+    if (this.tail.following && this.visibleRows && this.viewportHeight > 0) {
+      this.scroller.scrollToIndex(this.visibleRows - 1, false, ScrollAlign.END)
+    }
+  }
+
+  private jumpToTail(): void {
+    this.tail.jump()
+    this.pinToTail()
+  }
+
+  private measureTail(byReader: boolean): void {
+    if (!this.visibleRows || this.viewportHeight <= 0) return
+    // 最后一行可能高于整个视口。看见这一行并不代表已读到底部。
+    try {
+      const rect = this.scroller.getItemRect(this.visibleRows - 1)
+      const remaining = this.scroller.isAtEnd() ? 0 :
+        rect.height > 0 ? rect.y + rect.height - this.viewportHeight : Infinity
+      this.tail.measure(remaining, byReader)
+    } catch {
+      // 切换会话时列表可能已解绑，保留上次滚动意图。
+    }
   }
 
   private applyVisibleRows(): void {
@@ -292,8 +316,6 @@ export struct OrcaChat {
     this.draftRevision += 1
     this.openTools = []
     this.draft = ''
-    this.quotedText = ''
-    this.quoteExpanded = false
     this.sending = false
     this.sendError = ''
     this.queueBusy = false
@@ -301,7 +323,7 @@ export struct OrcaChat {
     this.queueEditText = ''
     this.queueEditImages = []
     this.canEditQueueImages = false
-    this.atEnd = true
+    this.jumpToTail()
     this.attachments = []
     this.pendingAttachment = undefined
     this.attachmentPreview = undefined
@@ -530,6 +552,7 @@ export struct OrcaChat {
     this.fileEpoch += 1
     this.fileQuery = null
     this.skillMenuOpen = false
+    this.skillsOpenedFromSheet = false
     this.fileLoading = false
     this.fileMatches = []
     this.fileError = ''
@@ -543,7 +566,7 @@ export struct OrcaChat {
     const editing = this.queueEditing
     const text = editing ? this.queueEditText : this.draft
     const caret = editing ? this.queueCaret : this.caret
-    const skill = editing ? chat?.queueSkillQuery(text, caret) ?? null : null
+    const skill = (editing ? chat?.queueSkillQuery(text, caret) : chat?.skillQuery(text, caret)) ?? null
     let mention = editing ? null : chat?.mentionQuery(text, caret, this.botDrill ? this.botPrefix : undefined) ?? null
     if (this.botDrill && (mention === null || !mention.startsWith(this.botPrefix) || caret - mention.length - 1 !== this.botTrigger)) {
       this.botDrill = undefined
@@ -553,24 +576,27 @@ export struct OrcaChat {
     const file = chatFileMention(text, caret)
     const query = skill ?? mention ?? file
     if (query === this.fileQuery && (skill !== null) === this.skillMenuOpen && !force) return
+    const skillsOnly = this.skillsOpenedFromSheet && !editing && skill !== null
     this.clearFileMenuRows()
     if (!chat || query === null) return
+    this.skillsOpenedFromSheet = skillsOnly
     const ticket = this.fileEpoch
     const drill = this.botDrill
     this.fileQuery = query
     this.skillMenuOpen = skill !== null
     this.fileLoading = !drill && (skill !== null || file !== null)
-    this.botLoading = !editing
+    this.botLoading = !editing && skill === null
     this.fileTimer = setTimeout(() => {
       if (!drill && (skill !== null || file !== null)) {
-        const read = skill === null ? chat.findFiles(file ?? '') : chat.queueSkills(editing, text, caret)
+        const read = skill === null ? chat.findFiles(file ?? '') :
+          editing ? chat.queueSkills(editing, text, caret) : chat.skills(text, caret)
         read.then((rows: DesktopItem[]) => {
           if (this.fileEpoch === ticket) this.fileMatches = rows
         }).catch((error: Error) => {
           if (this.fileEpoch === ticket) this.fileError = error.message
         }).finally(() => { if (this.fileEpoch === ticket) this.fileLoading = false })
       }
-      if (!editing) chat.mentionBots(query, drill?.botId ?? '', this.botPrefix).then((rows: ChatBotMention[]) => {
+      if (!editing && skill === null) chat.mentionBots(query, drill?.botId ?? '', this.botPrefix).then((rows: ChatBotMention[]) => {
         if (this.fileEpoch === ticket) this.botMatches = rows
       }).catch((error: Error) => {
         if (this.fileEpoch === ticket && drill) this.botError = error.message
@@ -619,6 +645,18 @@ export struct OrcaChat {
       } catch (error) { this.report((error as Error).message) }
       return
     }
+    if (this.skillMenuOpen) {
+      const chat = this.chat
+      if (!chat || file.enabled === false || chat.skillQuery(this.draft, this.caret) !== this.fileQuery) return
+      try {
+        const next = chat.pickSkill(this.draft, this.caret, file.id)
+        this.closeFileMenu()
+        this.focusComposer()
+        if (this.draft === next.draft) this.saveDraft(next.draft)
+        this.changeDraft(next.draft, true, next.caret)
+      } catch (error) { this.report((error as Error).message) }
+      return
+    }
     if (chatFileMention(this.draft, this.caret) !== this.fileQuery) return
     const next = insertChatFileMention(this.draft, this.caret, file.id)
     this.closeFileMenu()
@@ -654,12 +692,23 @@ export struct OrcaChat {
           Text(this.fileError).fontColor(this.theme.textSecondary).fontSize(13)
           this.inlineAction('重试', true, () => this.updateFileMenu(true))
         } else if (!this.fileMatches.length && !this.botMatches.length) Text(this.skillMenuOpen ? '没有匹配的技能' : '没有匹配的文件').fontColor(this.theme.textSecondary).fontSize(13)
-        ForEach(this.fileMatches, (file: DesktopItem) => {
-          Text(file.title).fontColor(this.theme.textPrimary).fontSize(14).width('100%').padding(8).maxLines(2)
-            .accessibilityDescription(this.skillMenuOpen ? '插入技能' : '插入文件引用').onClick(() => this.pickFile(file))
-        }, (file: DesktopItem) => file.id)
+        this.suggestionRows()
       }.width('100%').padding(8).alignItems(HorizontalAlign.Start)
     }.constraintSize({ maxHeight: 190 }).width('100%').backgroundColor(this.theme.bgPanel).borderRadius(8)
+  }
+
+  @Builder
+  private suggestionRows() {
+    ForEach(this.fileMatches, (file: DesktopItem) => {
+      Column({ space: 3 }) {
+        Text(file.title).fontColor(file.enabled === false ? this.theme.textMuted : this.theme.textPrimary)
+          .fontSize(14).width('100%').maxLines(2)
+        if (this.skillMenuOpen && file.detail) {
+          Text(file.detail).fontSize(12).fontColor(this.theme.textMuted).width('100%').maxLines(2)
+        }
+      }.width('100%').padding(8).enabled(file.enabled !== false)
+        .accessibilityDescription(this.skillMenuOpen ? '插入技能' : '插入文件引用').onClick(() => this.pickFile(file))
+    }, (file: DesktopItem) => JSON.stringify(file))
   }
 
   private async readCommands(): Promise<void> {
@@ -724,7 +773,7 @@ export struct OrcaChat {
     if ((!chat && !terminal) || this.sending) return
     this.sending = true
     try {
-      if (action === 'older') { this.atEnd = false; await (chat ?? terminal)?.older() }
+      if (action === 'older') { this.tail.following = false; await (chat ?? terminal)?.older() }
       else if (action === 'stop') await (chat ?? terminal)?.stop()
       else if (action === 'continue') await chat?.continueInterrupted(optionId)
       else if (action === 'continueLimit') await chat?.continueUsageLimit(optionId)
@@ -763,13 +812,11 @@ export struct OrcaChat {
       if (!this.snapshot?.canSend || this.sending || (!text.trim() && !this.attachments.length)) return
       this.sending = true
       this.sendError = ''
-      const quote = this.quotedText
-      const outgoing = quote ? `${formatNativeChatQuote(quote)}${text}` : text
       try {
-        const showTerminal = await terminal.send(outgoing, this.attachments.map((file) => file.id))
+        const showTerminal = await terminal.send(text, this.attachments.map((file) => file.id))
         if (epoch === this.paneEpoch && terminal === this.terminalChat) {
+          this.jumpToTail()
           if (revision === this.draftRevision) this.changeDraft('', false)
-          if (quote && this.quotedText === quote) { this.quotedText = ''; this.quoteExpanded = false }
           this.attachments = []
           if (showTerminal && this.foreground) this.onTerminal()
         }
@@ -780,33 +827,33 @@ export struct OrcaChat {
     }
     if (!chat || !this.snapshot?.canSend || this.sending || !text.trim() && !this.attachments.length) return
     this.sendError = ''
-    if (text.trim().toLowerCase() === '/usage' && this.snapshot.canReadUsage) {
+    const skillMessage = chat.isSkillMessage(text)
+    if (!skillMessage && text.trim().toLowerCase() === '/usage' && this.snapshot.canReadUsage) {
       if (this.attachments.length) { this.report('请先移除附件，再查看用量。'); return }
       this.changeDraft('')
       this.usageOpen = true
       void this.readUsage()
       return
     }
-    if (text.trim().toLowerCase() === '/mcp' && this.snapshot.canUseMcp) {
+    if (!skillMessage && text.trim().toLowerCase() === '/mcp' && this.snapshot.canUseMcp) {
       if (this.attachments.length) { this.report('请先移除附件，再打开 MCP。'); return }
       this.mcpOpen = true
       this.changeDraft('')
       this.updateMcp('status')
       return
     }
-    if (text.trim().toLowerCase() === '/goal' && this.snapshot.canSetGoal && !this.attachments.length) {
+    if (!skillMessage && text.trim().toLowerCase() === '/goal' && this.snapshot.canSetGoal && !this.attachments.length) {
       this.editGoal()
       this.changeDraft('')
       return
     }
-    if (text.trim() === '/fork' && this.snapshot.canFork && !this.attachments.length) {
+    if (!skillMessage && text.trim() === '/fork' && this.snapshot.canFork && !this.attachments.length) {
       await this.fork('')
       return
     }
     this.sending = true
     try {
-      const quote = this.quotedText
-      const command = !quote && text.startsWith('/') ? await chat.command(text, this.attachments.length > 0) : undefined
+      const command = text.startsWith('/') ? await chat.command(text, this.attachments.length > 0) : undefined
       if (epoch !== this.paneEpoch || chat !== this.chat) return
       if (command?.handled) {
         if (revision === this.draftRevision && this.draft === text) this.changeDraft('')
@@ -815,15 +862,22 @@ export struct OrcaChat {
         return
       }
       if (revision !== this.draftRevision) return
-      const outgoing = quote ? `${formatNativeChatQuote(quote)}${text}` : text
-      await chat.send(outgoing, this.attachments.map((file) => file.id))
+      const files = this.attachments.map((file) => file.id)
+      await chat.send(text, files, () => {
+        if (epoch !== this.paneEpoch || chat !== this.chat || revision !== this.draftRevision || this.draft !== text) return
+        this.sendError = ''
+        this.changeDraft('', false)
+        this.attachments = this.attachments.filter((file) => !files.includes(file.id))
+      })
       if (epoch === this.paneEpoch && chat === this.chat) {
+        this.jumpToTail()
         if (revision === this.draftRevision && this.draft === text) this.changeDraft('', false)
-        if (quote && this.quotedText === quote) { this.quotedText = ''; this.quoteExpanded = false }
         this.attachments = []
       }
     } catch (error) {
-      if (epoch === this.paneEpoch && chat === this.chat) this.sendError = (error as Error).message || '未能发送消息。'
+      if (epoch === this.paneEpoch && chat === this.chat && revision === this.draftRevision) {
+        this.sendError = (error as Error).message || '未能发送消息。'
+      }
     } finally { if (epoch === this.paneEpoch && chat === this.chat) this.sending = false }
   }
 
@@ -1075,9 +1129,22 @@ export struct OrcaChat {
               const existing = this.commandsOpenedFromSheet ? this.draft.trimStart() : ''
               this.commandsOpenedFromSheet = false
               this.focusComposer()
-              this.changeDraft(`${row.title} ${existing}`, true, row.title.length + 1)
+              const next = `${row.title} ${existing}`
+              this.chat?.pickCommand()
+              if (this.draft === next && this.chat) this.saveDraft(next)
+              this.changeDraft(next, true, row.title.length + 1)
             })
         }, (row: DesktopItem) => row.id)
+        if (!this.commandsOpenedFromSheet && this.skillMenuOpen) {
+          if (this.fileLoading) LoadingProgress().width(22).height(22).margin(8)
+          else if (this.fileError) {
+            Text(this.fileError).fontSize(12).fontColor(this.theme.textMuted).padding(8)
+            this.inlineAction('重试', true, () => this.updateFileMenu(true))
+          } else if (this.fileMatches.length) {
+            Text('技能').fontSize(12).fontColor(this.theme.textMuted).width('100%').padding(8)
+            this.suggestionRows()
+          }
+        }
         if (this.commandsLoading) LoadingProgress().width(22).height(22).margin(8)
         else if (this.commandNotice) {
           Text(this.commandNotice).fontSize(12).fontColor(this.theme.textMuted).padding(8)
@@ -1149,6 +1216,15 @@ export struct OrcaChat {
     try { this.getUIContext().getFocusController().requestFocus('orca-chat-composer') } catch {}
   }
 
+  private openSkillPicker(): void {
+    this.closeFileMenu()
+    this.commandsOpenedFromSheet = false
+    this.skillsOpenedFromSheet = true
+    const rest = this.chat?.isSkillMessage(this.draft) ? this.draft.replace(/^\S+\s*/, '') : this.draft.trimStart()
+    this.focusComposer()
+    this.changeDraft(rest ? `/ ${rest}` : '/', true, 1)
+  }
+
   private openSlashPicker(): void {
     this.closeFileMenu()
     this.commandsOpenedFromSheet = true
@@ -1189,6 +1265,8 @@ export struct OrcaChat {
       }.width('100%').backgroundColor(this.theme.sheetGroup).borderRadius(14)
       Column() {
         this.addMessageRow('工作区文件', $r('sys.symbol.at'), () => this.openWorkspaceMention(), true)
+        Divider().color(this.theme.borderSubtle).margin({ left: 42 })
+        this.addMessageRow('技能', $r('sys.symbol.archivebox'), () => this.openSkillPicker(), true)
         Divider().color(this.theme.borderSubtle).margin({ left: 42 })
         this.addMessageRow('命令', $r('sys.symbol.code_square'), () => this.openSlashPicker(), true)
       }.width('100%').backgroundColor(this.theme.sheetGroup).borderRadius(14)
@@ -1450,57 +1528,11 @@ export struct OrcaChat {
   }
 
   private quoteMessageText(text: string): void {
-    const trimmed = text.trim()
-    if (!trimmed) return
+    if (!text.trim() || this.sending || this.queueEditing || !this.snapshot?.canSend) return
     vibrate('selection')
-    this.quotedText = trimmed
-    this.quoteExpanded = false
-  }
-
-  private clearQuote(): void {
-    this.quotedText = ''
-    this.quoteExpanded = false
-  }
-
-  @Builder
-  quoteBlock() {
-    if (this.quotedText) {
-      Row({ space: 8 }) {
-        Column()
-          .width(3)
-          .height(this.quoteExpanded ? 96 : 36)
-          .borderRadius(2)
-          .backgroundColor(this.theme.accentBlue)
-        Column({ space: 2 }) {
-          Text('引用')
-            .fontSize(11)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.theme.textMuted)
-          Text(this.quoteExpanded ? this.quotedText : this.quotedText.replace(/\s+/g, ' '))
-            .fontSize(13)
-            .fontColor(this.theme.textSecondary)
-            .maxLines(this.quoteExpanded ? 12 : 2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
-        .onClick(() => { this.quoteExpanded = !this.quoteExpanded })
-        Button({ type: ButtonType.Normal }) {
-          SymbolGlyph($r('sys.symbol.xmark')).fontSize(13).fontColor([this.theme.textMuted])
-        }
-        .width(28)
-        .height(28)
-        .backgroundColor(Color.Transparent)
-        .accessibilityText('取消引用')
-        .onClick(() => this.clearQuote())
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
-      .padding({ left: 10, right: 6, top: 8, bottom: 8 })
-      .borderRadius(10)
-      .backgroundColor(this.theme.chatPanel)
-      .border({ width: 0.5, color: this.theme.inputBorder })
-    }
+    this.commandsOpenedFromSheet = false
+    this.focusComposer()
+    this.changeDraft(appendNativeChatQuote(this.draft, formatNativeChatQuote(text)))
   }
 
   private usageLimitMeta(limit: ChatUsageLimit): string {
@@ -1576,8 +1608,9 @@ export struct OrcaChat {
     if (row.text) {
       sheets.push({ title: '复制文本', action: () => this.copyMessageText(row.text) })
     }
-    if (row.text && this.snapshot?.canSend === true && !this.sending) {
-      sheets.push({ title: '引用回复', action: () => this.quoteMessageText(row.text) })
+    if (row.role === 'assistant' && row.text && this.snapshot?.canSend && !this.sending && !this.queueEditing) {
+      const epoch = this.paneEpoch
+      sheets.push({ title: '引用回复', action: () => { if (epoch === this.paneEpoch) this.quoteMessageText(row.text) } })
     }
     if (row.role === 'user' && row.text && this.snapshot?.canSend === true && !this.sending) {
       sheets.push({ title: '填回输入框', action: () => { this.changeDraft(row.text) } })
@@ -1605,7 +1638,7 @@ export struct OrcaChat {
             Button('复制', { type: ButtonType.Normal }).fontSize(12).fontColor(this.theme.textMuted)
               .backgroundColor(Color.Transparent).padding(4).onClick(() => this.copyMessageText(row.text))
           }
-          if (row.text && this.snapshot?.canSend === true) {
+          if (row.role === 'assistant' && row.text && this.snapshot?.canSend && !this.queueEditing) {
             Button('引用', { type: ButtonType.Normal }).fontSize(12).fontColor(this.theme.textMuted)
               .backgroundColor(Color.Transparent).padding(4).enabled(!this.sending).onClick(() => this.quoteMessageText(row.text))
           }
@@ -1677,11 +1710,22 @@ export struct OrcaChat {
               }.width('100%')
                 .justifyContent(row.role === 'user' ? FlexAlign.End : FlexAlign.Start)
                 .padding({ left: 12, right: 12, top: 4, bottom: 4 })
+                .onSizeChange(() => {
+                  if (this.visibleRows && row.id === this.rows.getData(this.visibleRows - 1)?.id) {
+                    if (this.tail.following) this.pinToTail()
+                    else this.measureTail(false)
+                  }
+                })
             }
           }, (row: ChatRow) => `${row.id}:${row.revision}:${row.canFork}:${row.toolKey ?? ''}:${row.eventKey ?? ''}:${row.collapsible ?? false}:${row.kind === 'turn-status' ? row.title : ''}:${row.continueTurnId ?? ''}`)
         }.width('100%').height('100%').cachedCount(5).maintainVisibleContentPosition(true)
-          .onScrollIndex((_start: number, end: number) => { this.atEnd = end >= this.visibleRows - 1 })
-        if (!this.atEnd && this.visibleRows) {
+          .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
+            this.viewportHeight = Number(size.height)
+            this.pinToTail()
+          })
+          .onDidScroll((_offset: number, state: ScrollState) => this.measureTail(state !== ScrollState.Idle))
+          .onScrollIndex(() => this.measureTail(false))
+        if (this.tail.showLatest && this.visibleRows) {
           Row({ space: 4 }) {
             SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(14).fontColor([this.theme.primaryButtonFg])
             Text('最新').fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.theme.primaryButtonFg)
@@ -1691,7 +1735,7 @@ export struct OrcaChat {
           .borderRadius(999)
           .backgroundColor(this.theme.primaryButtonBg)
           .margin(12)
-          .onClick(() => this.scroller.scrollToIndex(this.visibleRows - 1, false, ScrollAlign.END))
+          .onClick(() => this.jumpToTail())
         }
         if (!this.snapshot?.items.length && !this.snapshot?.readError) {
           Text(this.snapshot?.emptyLabel ?? (this.snapshot?.canSend ? '开始对话' : '正在同步对话…')).fontColor(this.theme.textMuted).fontSize(14)
@@ -1774,7 +1818,6 @@ export struct OrcaChat {
           }.width('100%')
         } else if (this.snapshot?.queue?.length) this.queueTray(this.snapshot.queue)
         if (this.snapshot?.usageLimit) this.usageLimitBanner()
-        if (this.quotedText) this.quoteBlock()
         if (this.mcpOpen) this.mcpTray()
         if (this.goalEditing) {
           TextArea({ text: this.goalDraft, placeholder: '输入会话目标' }).fontColor(this.theme.textPrimary)
@@ -1791,7 +1834,7 @@ export struct OrcaChat {
               .onClick(() => this.updateGoal('set'))
           }.width('100%')
         } else if (this.snapshot?.goal) this.goalStrip(this.snapshot.goal)
-        if (!this.queueEditing && (this.commandsOpenedFromSheet || this.isCommandMenu(this.draft))) this.commandMenu()
+        if (!this.queueEditing && !this.skillsOpenedFromSheet && (this.commandsOpenedFromSheet || this.isCommandMenu(this.draft))) this.commandMenu()
         else if (!this.queueEditing && this.fileQuery !== null) this.fileMenu()
         if (this.dictating || this.startingVoice) {
           Row({ space: 8 }) {

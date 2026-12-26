@@ -1,1 +1,3 @@
-export default { expoConfig: { version: '1.4.281', name: 'Orca', slug: 'orca' }, nativeAppVersion: '1.4.281' }
+import { desktopVersion } from '../upstream.js'
+
+export default { expoConfig: { version: desktopVersion, name: 'Orca', slug: 'orca' }, nativeAppVersion: desktopVersion }

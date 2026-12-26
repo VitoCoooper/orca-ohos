@@ -1,3 +1,5 @@
+import { buildSettingsLabels } from './settings-labels.mjs'
+import { desktopVersion as version, desktopRevision as revision } from '../mobile-harmony/upstream.js'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -5,8 +7,6 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-const version = '1.4.318'
-const revision = 'a00f02cf34e7c0a87f1383e17332879d9230829b'
 const digest = '253d1c8aee8b73a0289dd38a909d72454dd8c89c8b0c1d86b72aa486c412093f'
 const cache = join(root, '.upstream')
 const source = join(cache, revision)
@@ -75,7 +75,6 @@ const bundled = await build({
   metafile: true,
   write: false,
   inject: [join(root, 'mobile-harmony/platform/globals.js')],
-  define: { __ORCA_DESKTOP_VERSION__: JSON.stringify(version) },
   alias: { zod: join(dependencies, 'zod') },
   banner: { js: 'globalThis.__zod_globalConfig = { ...globalThis.__zod_globalConfig, jitless: true };' },
   plugins: [{
@@ -113,6 +112,11 @@ writeFileSync(`${target}.pending`, runtime.replace(applyArguments, 'generator.ap
 renameSync(`${target}.pending`, target)
 const licenseDir = join(root, 'entry/src/main/resources/rawfile/licenses')
 mkdirSync(licenseDir, { recursive: true })
+// ArkUI 使用上游 Latin 可变字体解压后的 TTF，保留对应的 OFL。
+for (const family of ['JetBrainsMono', 'FiraCode', 'GeistMono']) {
+  const file = family + '-OFL.txt'
+  copyFileSync(join(source, 'mobile/assets/fonts', file), join(licenseDir, file))
+}
 copyFileSync(join(root, 'LICENSE'), join(licenseDir, 'orca-ohos.txt'))
 copyFileSync(join(root, 'protocol/upstream/LICENSE'), join(licenseDir, 'orca.txt'))
 const packageDirs = new Set([
@@ -149,6 +153,7 @@ for (const directory of packageDirs) {
     throw new Error(`Missing LICENSE for ${name}@${packageVersion}`)
   }
 }
+buildSettingsLabels(source, join(root, 'entry/src/main/resources/rawfile/orca-mobile/labels'))
 const mascots = join(source, 'mobile/assets/bot-mascots')
 const mascotOut = join(root, 'entry/src/main/resources/rawfile/orca-mobile/mascots')
 mkdirSync(mascotOut, { recursive: true })

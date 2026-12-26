@@ -208,10 +208,12 @@ function fileRowPresentation(row) {
   return { isDirectory, previewable, icon }
 }
 
-export function fileTreeRows(folders, expanded) {
-  return flattenDirectoryCache(Object.fromEntries(folders), new Set(expanded)).map((row) => ({
+export function fileTreeRows(folders, expanded, compact = false) {
+  return flattenDirectoryCache(Object.fromEntries(folders), new Set(expanded), compact).map((row) => ({
+    folderChain: row.folderChain,
     id: row.id, path: row.relativePath, depth: row.depth, kind: row.kind,
-    ...fileRowPresentation(row), name: row.name ?? '', error: row.message ?? '',
+    ...fileRowPresentation(row),
+    name: row.folderChain ? row.folderChain.map((path) => path.split('/').pop()).join('/') : row.name ?? '', error: row.message ?? '',
     loaded: row.loaded ?? 0, total: row.total ?? 0, entryCount: row.entryCount ?? 0
   }))
 }
